@@ -108,32 +108,25 @@ func (r *ShardReconciler) startDisruption(
 	}
 
 	healthy := shardPodsHealthy(shard, pods.Items)
-	scaleDown := r.scaleDownCells(shard, rollout, cells, byCell, healthy)
-
-	if slices.ContainsFunc(cells, func(c poolCell) bool { return rollout.cells[c].rolling }) {
-		// A pod still configured for a global topology the shard has moved
-		// off cannot register where multiorch and the readiness gate now
-		// look, so it never turns Ready again. The health, capacity and
-		// posture checks below all wait on Ready poolers, so they would hold
-		// its replacement forever. Draining it costs nothing: it is already
-		// invisible to the rest of the cluster. It does not wait for the
-		// previous replacement to turn Ready, because the first replacement
-		// alone cannot form a quorum and so cannot turn Ready either.
-		var drifted []*corev1.Pod
-		for _, cell := range cells {
-			if rollout.cells[cell].rolling {
-				drifted = append(drifted, byCell[cell]...)
-			}
+	missing := len(missingDesiredPods(shard, pods.Items)) > 0
+	scaleDown := r.scaleDownCells(shard, rollout, cells, byCell, healthy && !missing)
+	var rollingPods []*corev1.Pod
+	for _, cell := range cells {
+		if rollout.cells[cell].rolling {
+			rollingPods = append(rollingPods, byCell[cell]...)
 		}
-		if pod := r.topoStrandedPod(ctx, shard, drifted); pod != nil {
-			return r.drainTopoStranded(ctx, shard, rollout, pods, pod)
+	}
+	if len(rollingPods) > 0 {
+		if done, err := r.recoverNonServingPods(
+			ctx,
+			shard,
+			rollout,
+			pods,
+			rollingPods,
+		); done ||
+			err != nil {
+			return err
 		}
-
-		// A drifted Pod that is not Ready may be the one the new spec
-		// repairs, so it cannot wait for the shard to be healthy: that wait
-		// would last forever. Ready drifted Pods still wait below, and any
-		// not-Ready Pod here also keeps the shard unhealthy, so the two
-		// paths never both act.
 		if handled, err := r.replaceUnreadyDriftedPod(
 			ctx,
 			shard,
@@ -145,23 +138,46 @@ func (r *ShardReconciler) startDisruption(
 			return err
 		}
 	}
+	drift := r.desiredDrift(shard, pods.Items, rollout.keptSurges)
+	return r.walkReadyCandidates(
+		ctx,
+		shard,
+		rollout,
+		pods,
+		observed,
+		readyCandidates(
+			shard,
+			rollout,
+			cells,
+			byCell,
+			scaleDown,
+			drift,
+		),
+		drift,
+		!healthy || missing,
+	)
+}
 
-	// Nothing else is removed while some other pool/cell in the shard has
-	// not come back Ready, extras left over from a scale-down included, or
-	// while a desired pod does not exist. The health check counts pods, so
-	// an extra can stand in for a missing desired pod there; a pool whose
-	// maintenance could not create its pod leaves exactly that.
-	if !healthy || len(missingDesiredPods(shard, pods.Items)) > 0 {
-		return nil
-	}
+func (r *ShardReconciler) walkReadyCandidates(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+	rollout *shardRolloutTracker,
+	pods *corev1.PodList,
+	observed []string,
+	nominated []disruptionCandidate,
+	drift map[string]bool,
+	onlyExtras bool,
+) error {
 	// Capacity is not recorded as a refusal: a maintenance surge supplies
 	// it, and its pod turning Ready triggers the next pass. Candidates
 	// without it are dropped before the data plane is observed, so a pass
 	// that only waits for capacity sends no RPC.
-	drift := r.desiredDrift(shard, pods.Items, rollout.keptSurges)
 	var candidates []disruptionCandidate
-	for _, candidate := range readyCandidates(shard, rollout, cells, byCell, scaleDown, drift) {
+	for _, candidate := range nominated {
 		pod := candidate.pod
+		if onlyExtras && candidate.kind != disruptExtra {
+			continue
+		}
 		if candidate.kind == disruptResize {
 			pending, err := r.filesystemResizePending(ctx, pod.Namespace, candidate.pvc)
 			if err != nil {
@@ -183,7 +199,10 @@ func (r *ShardReconciler) startDisruption(
 	if err != nil || preflight == nil {
 		return err
 	}
-	candidate, refused := r.chooseReadyReplacement(shard, preflight, candidates, drift)
+	candidate, refused, err := r.chooseReadyReplacement(ctx, shard, preflight, candidates, drift)
+	if err != nil {
+		return err
+	}
 	if candidate != nil {
 		return r.disrupt(ctx, shard, rollout, *candidate)
 	}
@@ -363,7 +382,7 @@ func (r *ShardReconciler) scaleDownCells(
 			local[pod.Name] = pod
 		}
 		scope := "shard"
-		if !isPoolHealthy(local, request.effectiveReplicas, shard) {
+		if !existingPoolPodsHealthy(local, request.effectiveReplicas, shard) {
 			scope = "current pool"
 		} else if healthy {
 			allowed[cell] = true
@@ -486,7 +505,7 @@ func (r *ShardReconciler) desiredDrift(
 		index, valid := resolvePodIndex(pod.Name)
 		if ok && valid && poolUsesCell(spec, cell.cell) &&
 			index < int(poolReplicas(spec)+keptSurges[cell]) &&
-			podNeedsUpdate(pod, shard, cell.pool, cell.cell, spec, index, r.Scheme) {
+			r.poolPodNeedsUpdate(pod, shard, cell.pool, cell.cell, spec, index) {
 			drift[pod.Name] = true
 		}
 	}
@@ -498,11 +517,12 @@ func (r *ShardReconciler) desiredDrift(
 // drift. A filesystem resize is urgent: once allowed it yields only to another
 // drifted pod that can actually be replaced this pass, not to a refusal or hold.
 func (r *ShardReconciler) chooseReadyReplacement(
+	ctx context.Context,
 	shard *multigresv1alpha1.Shard,
 	preflight *disruptionPreflight,
 	candidates []disruptionCandidate,
 	drift map[string]bool,
-) (*disruptionCandidate, string) {
+) (*disruptionCandidate, string, error) {
 	primary := preflight.observation.LeaderPod()
 	// During a handoff, keep a lone status primary last until status catches
 	// up. Check independently refuses the new leader if not marked PRIMARY.
@@ -542,18 +562,28 @@ func (r *ShardReconciler) chooseReadyReplacement(
 			c.kind = disruptPrimary
 		}
 		if err := r.disruptionCheck(shard, preflight, c.pod); err != nil {
+			r.logDisruptionBlocked(ctx, shard, c.pod, err)
 			if refused == "" {
 				refused = fmt.Sprintf("not removing pod %s: %s", name, err)
 			}
 			continue
 		}
+		if c.kind != disruptExtra {
+			accepted, err := r.poolReplacementAccepted(ctx, shard, c.pod)
+			if err != nil {
+				return nil, "", err
+			}
+			if !accepted {
+				continue
+			}
+		}
 		if name == primary && c.kind == disruptResize && others > 0 {
 			resize = c
 			continue
 		}
-		return c, ""
+		return c, "", nil
 	}
-	return resize, refused
+	return resize, refused, nil
 }
 
 // startJudgedDrain requests the drain of a pod the walk allowed, with the
@@ -686,34 +716,71 @@ func (r *ShardReconciler) disrupt(
 	return nil
 }
 
-// drainTopoStranded drains pod, stranded on a previous global topology. The
-// health, capacity and posture checks are skipped; keeping a PVC that is
-// being deleted in place is not. See terminating_pvc.go.
-func (r *ShardReconciler) drainTopoStranded(
+// recoverNonServingPods handles pods that cannot make progress through the
+// ordinary health gates. All candidates use the same live pod and PVC view.
+func (r *ShardReconciler) recoverNonServingPods(
 	ctx context.Context,
 	shard *multigresv1alpha1.Shard,
 	rollout *shardRolloutTracker,
 	pods *corev1.PodList,
-	pod *corev1.Pod,
-) error {
-	terminating, err := r.terminatingClaimsInUse(ctx, shard, pods.Items)
-	if err != nil {
-		return err
+	rollingPods []*corev1.Pod,
+) (bool, error) {
+	stranded := r.topoStrandedPods(ctx, shard, rollingPods)
+	if len(stranded) == 0 {
+		return false, nil
 	}
-	if len(terminating) > 0 {
-		return nil
+	terminating, err := r.terminatingClaimsInUse(ctx, shard, pods.Items)
+	if err != nil || len(terminating) > 0 {
+		return true, err
+	}
+	for _, pod := range stranded {
+		if done, err := r.drainRecoveryPod(
+			ctx,
+			shard,
+			rollout,
+			pod,
+			"stranded on a previous global topology",
+		); done ||
+			err != nil {
+			return done, err
+		}
+	}
+	return false, nil
+}
+
+// drainRecoveryPod tries admission and, if accepted, attempts a guarded drain.
+// An admission refusal leaves the walk free to try another candidate.
+func (r *ShardReconciler) drainRecoveryPod(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+	rollout *shardRolloutTracker,
+	pod *corev1.Pod,
+	cause string,
+) (bool, error) {
+	if accepted, err := r.poolReplacementAccepted(ctx, shard, pod); err != nil || !accepted {
+		return false, err
 	}
 	if written, err := r.startJudgedDrain(ctx, shard, rollout, pod, ""); err != nil {
-		return fmt.Errorf("failed to initiate drain for topology-stranded pod %s: %w",
-			pod.Name, err)
+		return true, fmt.Errorf(
+			"failed to initiate drain for pod %s (%s): %w",
+			pod.Name,
+			cause,
+			err,
+		)
 	} else if !written {
-		return nil
+		return true, nil
 	}
-	log.FromContext(ctx).Info(
-		"Initiated drain for pod stranded on a previous global topology", "pod", pod.Name)
-	r.Recorder.Eventf(shard, "Normal", "PodUpdated",
-		"Initiated drain for pod %s, stranded on a previous global topology", pod.Name)
-	return nil
+	log.FromContext(ctx).
+		Info("Initiated drain for a non-serving pod", "pod", pod.Name, "reason", cause)
+	r.Recorder.Eventf(
+		shard,
+		"Normal",
+		"PodUpdated",
+		"Initiated drain for pod %s, %s",
+		pod.Name,
+		cause,
+	)
+	return true, nil
 }
 
 // replaceUnreadyDriftedPod starts the replacement of at most one drifted,
@@ -819,6 +886,15 @@ func (r *ShardReconciler) replaceUnreadyDriftedPod(
 				firstBlock = fmt.Sprintf("not replacing pod %s: %s", pod.Name, blocked)
 			}
 			continue
+		}
+		if !isExtra[pod.Name] {
+			accepted, err := r.poolReplacementAccepted(ctx, shard, pod)
+			if err != nil {
+				return true, err
+			}
+			if !accepted {
+				continue
+			}
 		}
 		if written, err := r.startJudgedDrain(ctx, shard, rollout, pod, ""); err != nil {
 			return true, fmt.Errorf("failed to initiate drain for pod %s: %w", pod.Name, err)

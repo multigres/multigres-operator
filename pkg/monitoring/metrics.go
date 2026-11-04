@@ -68,6 +68,11 @@ var (
 		[]string{"cluster", "shard", "pool", "cell", "namespace"},
 	)
 
+	shardStartupBlocked = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "multigres_operator_shard_startup_blocked_pods",
+		Help: "Number of pool Pods with overdue pgBackRest startup in the shard.",
+	}, []string{"shard", "namespace"})
+
 	toposerverReplicas = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "multigres_operator_toposerver_replicas",
@@ -151,6 +156,7 @@ func init() {
 		shardPoolReplicas,
 		poolPodsDrifted,
 		poolPodsStuck,
+		shardStartupBlocked,
 		toposerverReplicas,
 		webhookRequestTotal,
 		webhookRequestDuration,
@@ -174,6 +180,7 @@ func Collectors() []prometheus.Collector {
 		shardPoolReplicas,
 		poolPodsDrifted,
 		poolPodsStuck,
+		shardStartupBlocked,
 		toposerverReplicas,
 		webhookRequestTotal,
 		webhookRequestDuration,

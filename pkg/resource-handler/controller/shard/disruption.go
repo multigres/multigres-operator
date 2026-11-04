@@ -103,14 +103,28 @@ func (r *ShardReconciler) recordDisruptionRefusal(
 // drain, and short against a spec that keeps it from ever starting.
 const defaultUnregisteredPodGrace = 2 * time.Minute
 
+// disruptionBlockedLogEvery bounds how often one pod's blocked disruption is
+// logged. The preflight reruns every disruptionRecoveryRequeue, so logging each
+// pass would flood the log, yet it must repeat so a long stall stays visible.
+const disruptionBlockedLogEvery = 5 * time.Minute
+
 // listDisruptionPods reads from the API server so a new reconcile cannot miss
 // a drain annotation that a previous reconcile just wrote through the cache.
 func (r *ShardReconciler) listDisruptionPods(
 	ctx context.Context,
 	shard *multigresv1alpha1.Shard,
 ) (*corev1.PodList, error) {
+	return listShardPoolPods(ctx, r.disruptionReader(), shard)
+}
+
+// listShardPoolPods lists the shard's pool pods through reader.
+func listShardPoolPods(
+	ctx context.Context,
+	reader client.Reader,
+	shard *multigresv1alpha1.Shard,
+) (*corev1.PodList, error) {
 	pods := &corev1.PodList{}
-	err := r.disruptionReader().List(ctx, pods, client.InNamespace(shard.Namespace),
+	err := reader.List(ctx, pods, client.InNamespace(shard.Namespace),
 		client.MatchingLabels(map[string]string{
 			metadata.LabelMultigresCluster:    shard.Labels[metadata.LabelMultigresCluster],
 			metadata.LabelMultigresDatabase:   string(shard.Spec.DatabaseName),
@@ -251,4 +265,35 @@ func (r *ShardReconciler) recordDisruptionBlocked(
 	}
 	r.Recorder.Eventf(shard, "Normal", "DisruptionBlocked",
 		"Waiting for shard recovery before removing a pod: %s", reason)
+}
+
+func (r *ShardReconciler) logDisruptionBlocked(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+	target *corev1.Pod,
+	reason error,
+) {
+	key := client.ObjectKeyFromObject(target).String()
+	now := r.now()
+	r.disruptionLogMu.Lock()
+	if last, ok := r.disruptionLoggedAt[key]; ok && now.Sub(last) < disruptionBlockedLogEvery {
+		r.disruptionLogMu.Unlock()
+		return
+	}
+	if r.disruptionLoggedAt == nil {
+		r.disruptionLoggedAt = make(map[string]time.Time)
+	}
+	// An entry past the interval no longer holds a line back, and its pod
+	// may be gone for good, so the map keeps only the pods blocked lately.
+	for pod, last := range r.disruptionLoggedAt {
+		if now.Sub(last) >= disruptionBlockedLogEvery {
+			delete(r.disruptionLoggedAt, pod)
+		}
+	}
+	r.disruptionLoggedAt[key] = now
+	r.disruptionLogMu.Unlock()
+	log.FromContext(ctx).Info("Disruption blocked, waiting for shard recovery",
+		"shard", client.ObjectKeyFromObject(shard).String(),
+		"pod", target.Name,
+		"reason", reason.Error())
 }

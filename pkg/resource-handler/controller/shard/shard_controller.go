@@ -4,8 +4,10 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,11 +24,14 @@ import (
 	"k8s.io/client-go/tools/record"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/data-handler/poolerclient"
@@ -86,12 +91,24 @@ type ShardReconciler struct {
 	APIReader client.Reader
 	// LitePodPriorityClassName applies only to single-pod Lite shards.
 	LitePodPriorityClassName string
-	PoolerClients            poolerclient.Resolver
-	CreateTopoStore          func(*multigresv1alpha1.Shard) (topoclient.Store, error)
-	// Clock overrides time.Now for recordNotConverged's elapsed-time math.
-	// Nil in production; tests inject it to drive the readiness backoff
-	// deterministically.
+	// PgBackRestSandbox is the --sandbox mode every pgbackrestd container is
+	// started with: required, auto or off. Empty means required. It is an
+	// operator-wide deployment property, not part of the Shard spec.
+	PgBackRestSandbox string
+	PoolerClients     poolerclient.Resolver
+	CreateTopoStore   func(*multigresv1alpha1.Shard) (topoclient.Store, error)
+	// Clock overrides time.Now for everything the reconciler times against
+	// its own records: recordNotConverged's elapsed-time math, the wait
+	// between two creates of an object a quota turned down, and the schedule on
+	// which a Lite shard asks again about an unanswered replacement. Nil in
+	// production; tests inject it to drive those deterministically.
 	Clock func() time.Time
+	// SidecarStartupDeadline, when positive, replaces the age a pod must reach
+	// before the disruption walk may nominate it (otherwise the sidecar's startup
+	// probe budget plus an image pull allowance, about seven minutes). Nil
+	// effect in production; the suite sets it because envtest cannot backdate a
+	// pod's creationTimestamp.
+	SidecarStartupDeadline time.Duration
 
 	// Gate pauses objects labelled multigres.com/reconcile=disabled, see
 	// docs/development/reconcile-gating.md. The zero value is safe.
@@ -130,6 +147,141 @@ type ShardReconciler struct {
 	// the unmanaged pods already logged; see logIgnoredPods.
 	ignoredLoggedMu sync.Mutex
 	ignoredLogged   map[ignoredPodsKey]map[types.UID]struct{}
+
+	// Bound repeated posture refusal logs per pod.
+	disruptionLogMu    sync.Mutex
+	disruptionLoggedAt map[string]time.Time
+
+	// backupCheckWarned holds, per shard ("namespace/name"), the message of
+	// the last backup check failure reported with an event; see
+	// reconcileBackupHealth.
+	backupCheckMu     sync.Mutex
+	backupCheckWarned map[string]string
+
+	// quotaWaiting is the Shards with a create a ResourceQuota turned
+	// down, for status.
+	quotaWaiting  quotaWaiters
+	surgePriority surgePriorities
+	// liteUnanswered spaces out the dry runs of Lite shards that got no
+	// answer.
+	liteUnanswered unansweredAsks
+}
+
+// afterQuotaCreates schedules the earliest create hold reached this pass.
+// Quota usage can change without a watch event. The workqueue's independent
+// error backoff must neither spin inside the hold nor delay its expiry.
+func (r *ShardReconciler) afterQuotaCreates(
+	ctx context.Context,
+	result ctrl.Result,
+	err error,
+) (ctrl.Result, error) {
+	pass, _ := ctx.Value(replacementPassKey{}).(*replacementPass)
+	if pass == nil || pass.quotaDue.IsZero() || (err != nil && !quotaWaitAnswer(err)) {
+		return result, err
+	}
+	delay := max(time.Millisecond, pass.quotaDue.Sub(r.now()))
+	if result.RequeueAfter == 0 || delay < result.RequeueAfter {
+		result.RequeueAfter = delay
+	}
+	return result, nil
+}
+
+const quotaRolloutPrefix = "Quota: "
+
+// reportQuotaBlock publishes the admission denial without using it to
+// nominate any disruption. Holds keep the same message across retries.
+func (r *ShardReconciler) reportQuotaBlock(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+) error {
+	pass, _ := ctx.Value(replacementPassKey{}).(*replacementPass)
+	if pass == nil || pass.quotaMessage == "" {
+		return nil
+	}
+	message := quotaRolloutPrefix + pass.quotaMessage
+	before := meta.FindStatusCondition(shard.Status.Conditions, rollingUpdateCondition)
+	if before != nil && before.Reason == "RolloutBlocked" && before.Message == message {
+		return nil
+	}
+	condition := metav1.Condition{
+		Type: rollingUpdateCondition, Status: metav1.ConditionTrue,
+		Reason: "RolloutBlocked", Message: message,
+	}
+	if err := r.publishRolloutCondition(ctx, shard, &condition); err != nil {
+		return err
+	}
+	r.Recorder.Event(shard, "Warning", "RolloutBlocked", pass.quotaMessage)
+	return nil
+}
+
+// clearLiteQuotaBlock leaves other verdicts alone. Lite does not run the
+// distributed disruption walk, so a fulfilled slot must clear its own wait.
+func (r *ShardReconciler) clearLiteQuotaBlock(ctx context.Context,
+	shard *multigresv1alpha1.Shard, key client.ObjectKey,
+) error {
+	before := meta.FindStatusCondition(shard.Status.Conditions, rollingUpdateCondition)
+	if before == nil || before.Reason != "RolloutBlocked" ||
+		!strings.HasPrefix(before.Message, quotaRolloutPrefix) {
+		return nil
+	}
+	pod := &corev1.Pod{}
+	if err := r.Get(ctx, key, pod); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(pod, shard) || !pod.DeletionTimestamp.IsZero() || podIsTerminal(pod) {
+		return nil
+	}
+	return r.publishRolloutCondition(ctx, shard, &metav1.Condition{
+		Type: rollingUpdateCondition, Status: metav1.ConditionFalse,
+		Reason: "QuotaWaitEnded", Message: "The Lite shard's desired Pod exists",
+	})
+}
+
+// endPass files what the pass learned in the reconciler's per-Shard
+// records. A Shard with a create turned down by a ResourceQuota, or not sent
+// because its last one was, stays in the waiter set whatever the pass
+// returned; a pass that ended without an error and without such a create
+// takes it out. A pass that ended without an error
+// and had no question about a replacement has no unanswered question left to
+// space out.
+//
+// waitEnded is whether the pass took the Shard out of the waiter set. The
+// pass wrote status before that, with the wait in it (see setConditions),
+// and a wait can end without anything that reconciles the Shard again: the
+// create is no longer wanted, as when a maintenance surge is withdrawn, and
+// every pod is Ready.
+func (r *ShardReconciler) endPass(
+	ctx context.Context,
+	shard types.NamespacedName,
+	err error,
+) (waitEnded bool) {
+	pass, _ := ctx.Value(replacementPassKey{}).(*replacementPass)
+	if pass == nil {
+		return false
+	}
+	if err == nil && !pass.quotaWait {
+		waitEnded = r.quotaWaiting.clear(shard)
+	} else {
+		r.quotaWaiting.prune(shard, pass.quotaReached, r.now())
+	}
+	if err == nil && !pass.asked {
+		r.liteUnanswered.note(shard, "", time.Time{}, nil)
+	}
+	return waitEnded
+}
+
+// quotaWaitEndedRequeue is how soon a Shard is reconciled again after the
+// pass that ended its quota wait, so that status stops naming the wait.
+const quotaWaitEndedRequeue = time.Second
+
+// afterQuotaWait returns result with a requeue added when the pass ended
+// the Shard's quota wait and asked for none itself. One more pass follows,
+// which finds the Shard not waiting and asks for nothing.
+func afterQuotaWait(result ctrl.Result, waitEnded bool) ctrl.Result {
+	if waitEnded && result.RequeueAfter == 0 {
+		result.RequeueAfter = quotaWaitEndedRequeue
+	}
+	return result
 }
 
 // Reconcile manages pool pods, PVCs, services, and data-plane topology for a Shard.
@@ -146,7 +298,11 @@ func (r *ShardReconciler) Reconcile(
 		"Shard",
 	)
 	defer span.End()
+	ctx = withReplacementPass(ctx)
+	r.surgePriority.forget(req.NamespacedName)
+	defer func() { result = afterQuotaWait(result, r.endPass(ctx, req.NamespacedName, err)) }()
 	defer func() { monitoring.RecordReconcileError(err, "shard", req.Name, req.Namespace) }()
+	defer func() { result, err = r.afterQuotaCreates(ctx, result, err) }()
 	ctx = monitoring.EnrichLoggerWithTrace(ctx)
 
 	logger := log.FromContext(ctx)
@@ -154,6 +310,13 @@ func (r *ShardReconciler) Reconcile(
 
 	// Fetch the Shard instance
 	shard := &multigresv1alpha1.Shard{}
+	defer func() {
+		if err != nil && quotaWaitAnswer(err) {
+			if statusErr := r.reportQuotaBlock(ctx, shard); statusErr != nil {
+				err = statusErr
+			}
+		}
+	}()
 	if err := r.Get(ctx, req.NamespacedName, shard); err != nil {
 		if errors.IsNotFound(err) {
 			logger.Info("Shard resource not found, ignoring")
@@ -195,6 +358,22 @@ func (r *ShardReconciler) Reconcile(
 	if shard.Annotations[multigresv1alpha1.AnnotationPendingDeletion] != "" {
 		monitoring.ForgetShardPoolPodsStuck(shard.Name, shard.Namespace)
 		return r.handlePendingDeletion(ctx, shard)
+	}
+
+	// Registered here, after the returns of a gated Shard and of one being
+	// deleted or drained: none of those passes asks the API server about the
+	// refused pod, so a recheck would only come back to the same return. A
+	// gated Shard is reconciled when its gate is lifted.
+	defer func() {
+		if err == nil {
+			result = afterRefusal(result, shard)
+		}
+	}()
+
+	// Revoke unsafe maintenance grants across the whole shard before any
+	// provisioning can fail, including quota errors in another pool.
+	if err := r.revokeUnsafeMaintenanceGrants(ctx, shard); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Render the effective postgresql.conf once per reconcile. Both the status
@@ -268,6 +447,43 @@ func (r *ShardReconciler) Reconcile(
 			err,
 		)
 		return ctrl.Result{}, err
+	}
+
+	// A shard whose sidecar cannot serve the configured repository gets no
+	// multiorch, claims or pods, and none of its pods is replaced.
+	// updateStatus above has already set BackupRepositoryValid=False with
+	// the reason and emitted the event. Only a change to the Shard clears
+	// the refusal, and that change starts the next reconcile, so the refusal
+	// itself is not retried. What still runs is what the pods already
+	// running depend on, or what the spec says must not be lost.
+	if err := validateSidecarLocation(shard); err != nil {
+		logger.Info("Not reconciling shard resources: pgBackRest sidecar is refused",
+			"reason", err.Error())
+		// The one thing a refused shard still does with its spec is let go
+		// of PVCs the spec says to keep. Its claims are garbage-collected
+		// with it for as long as it owns them, and an owner who cannot
+		// repair the shard sets Retain before deleting it. The other
+		// direction, taking ownership for a Delete policy, waits until the
+		// shard is accepted: it is what makes a claim deletable.
+		if releaseErr := r.syncPVCOwnerRefs(ctx, shard, false); releaseErr != nil {
+			monitoring.RecordSpanError(span, releaseErr)
+			logger.Error(releaseErr, "Failed to release the PVCs of a refused shard")
+			r.Recorder.Eventf(shard, "Warning", "PVCOwnerRefError",
+				"Failed to reconcile PVC ownerRefs: %v", releaseErr)
+			return ctrl.Result{}, releaseErr
+		}
+		// The pods that are running mount the pgBackRest certificate, and
+		// it expires on its own schedule whatever the spec says.
+		if certErr := r.reconcilePgBackRestCerts(ctx, shard); certErr != nil {
+			monitoring.RecordSpanError(span, certErr)
+			logger.Error(certErr, "Failed to reconcile pgBackRest TLS certificates")
+			r.Recorder.Eventf(shard, "Warning", "CertError",
+				"Failed to reconcile pgBackRest TLS certificates: %v", certErr)
+			return ctrl.Result{}, certErr
+		}
+		observeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return r.observeRefusedShard(observeCtx, shard, renderedCfg)
 	}
 
 	// Reconcile pgBackRest TLS certificates (required for inter-node backup communication)
@@ -528,11 +744,6 @@ func (r *ShardReconciler) Reconcile(
 	dataPlaneCtx, dataPlaneCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer dataPlaneCancel()
 	result, err = r.reconcileDataPlane(dataPlaneCtx, shard, renderedCfg, rollout)
-	if err == nil && !shard.Status.PoolsReady &&
-		(result.RequeueAfter == 0 || result.RequeueAfter > stuckPodsRefreshInterval) {
-		result.RequeueAfter = stuckPodsRefreshInterval
-	}
-
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -544,6 +755,12 @@ func (r *ShardReconciler) Reconcile(
 	if err = r.reconcileDisruption(ctx, shard, renderedCfg, rollout, rollingBefore); err != nil {
 		return ctrl.Result{}, err
 	}
+
+	if !shard.Status.PoolsReady &&
+		(result.RequeueAfter == 0 || result.RequeueAfter > stuckPodsRefreshInterval) {
+		result.RequeueAfter = stuckPodsRefreshInterval
+	}
+
 	if result.RequeueAfter > 0 {
 		return result, nil
 	}
@@ -562,7 +779,8 @@ func (r *ShardReconciler) reconcilePools(
 	shard *multigresv1alpha1.Shard,
 	rollout *shardRolloutTracker,
 ) error {
-	for poolName, pool := range shard.Spec.Pools {
+	for _, poolName := range slices.Sorted(maps.Keys(shard.Spec.Pools)) {
+		pool := shard.Spec.Pools[poolName]
 		if err := r.reconcilePool(ctx, shard, string(poolName), pool, rollout); err != nil {
 			log.FromContext(ctx).Error(err, "Failed to reconcile pool", "poolName", poolName)
 			r.Recorder.Eventf(
@@ -606,6 +824,12 @@ func (r *ShardReconciler) reconcileDisruption(
 		r.Recorder.Eventf(shard, "Warning", "FailedApply",
 			"Failed to start a pool pod disruption: %v", walkErr)
 	}
+	if quotaWaitAnswer(walkErr) {
+		// The reconcile epilogue publishes the quota verdict. Do not write
+		// an intermediate drift condition under the same manager.
+		return walkErr
+	}
+
 	finishRollingUpdateCondition(&shard.Status.Conditions, rollout, before)
 	if rollout.blocked != "" && !rollout.blockedAgain {
 		r.recordDisruptionBlocked(shard, rollout.blocked)
@@ -780,6 +1004,17 @@ func (r *ShardReconciler) reconcilePVCOwnerRefs(
 	ctx context.Context,
 	shard *multigresv1alpha1.Shard,
 ) error {
+	return r.syncPVCOwnerRefs(ctx, shard, true)
+}
+
+// syncPVCOwnerRefs is reconcilePVCOwnerRefs when adopt is set. Without it
+// only the ownerRefs the policy no longer asks for are removed, and none is
+// added.
+func (r *ShardReconciler) syncPVCOwnerRefs(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+	adopt bool,
+) error {
 	logger := log.FromContext(ctx)
 
 	selector := map[string]string{
@@ -825,7 +1060,7 @@ func (r *ShardReconciler) reconcilePVCOwnerRefs(
 		// policy: releasing can only leave a volume behind, never delete one.
 		wantOwnerRef := shardPVCShouldBeCleaned(shard, pvc)
 
-		if wantOwnerRef && !hasOwnerRef {
+		if wantOwnerRef && !hasOwnerRef && adopt {
 			patch := client.MergeFrom(pvc.DeepCopy())
 			if err := ctrl.SetControllerReference(shard, pvc, r.Scheme); err != nil {
 				return fmt.Errorf("failed to add ownerRef to PVC %s: %w", pvc.Name, err)
@@ -876,6 +1111,11 @@ func (r *ShardReconciler) SetupWithManagerReconciler(
 		controllerOpts = opts[0]
 	}
 
+	r.surgePriority.initRetry()
+	if err := mgr.Add(manager.RunnableFunc(r.runSurgeRetries)); err != nil {
+		return err
+	}
+
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&multigresv1alpha1.Shard{}).
 		Owns(&appsv1.Deployment{}).
@@ -896,7 +1136,51 @@ func (r *ShardReconciler) SetupWithManagerReconciler(
 		Watches(
 			&storagev1.StorageClass{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueFromStorageClass),
+		).
+		// What the API server says about a pod changes with the namespace's
+		// LimitRanges. A Shard holding a pod for a replacement the API
+		// server rejected does not hear of that otherwise.
+		Watches(
+			&corev1.LimitRange{},
+			handler.EnqueueRequestsFromMapFunc(r.enqueueRefusedShards),
+		).
+		// A second handler on the pod informer Owns() already runs: someone
+		// who made room in a quota asks for the creates to be sent now.
+		Watches(
+			&corev1.Pod{},
+			handler.EnqueueRequestsFromMapFunc(r.retryCreatesNow),
+			builder.WithPredicates(retryCreatesRequested),
 		)
+
+	b = b.WatchesRawSource(source.Channel(
+		r.surgePriority.wake,
+		handler.EnqueueRequestsFromMapFunc(
+			func(_ context.Context, owner client.Object) []ctrl.Request {
+				return []ctrl.Request{{NamespacedName: client.ObjectKeyFromObject(owner)}}
+			},
+		),
+	))
+
+	b = b.WatchesRawSource(source.Kind(
+		mgr.GetCache(),
+		&corev1.Pod{},
+		handler.TypedEnqueueRequestsFromMapFunc(
+			func(ctx context.Context, pod *corev1.Pod) []ctrl.Request {
+				return r.enqueueSurgesForSlot(ctx, pod)
+			},
+		),
+		desiredSlotAppeared,
+	)).
+		WatchesRawSource(source.Kind(
+			mgr.GetCache(),
+			&multigresv1alpha1.Shard{},
+			handler.TypedEnqueueRequestsFromMapFunc(
+				func(ctx context.Context, changed *multigresv1alpha1.Shard) []ctrl.Request {
+					return r.enqueueSurgesForSlot(ctx, changed)
+				},
+			),
+			surgeDemandChanged,
+		))
 
 	return r.Gate.Wire(b, mgr, func() client.ObjectList {
 		return &multigresv1alpha1.ShardList{}

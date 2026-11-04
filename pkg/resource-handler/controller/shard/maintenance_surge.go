@@ -2,6 +2,7 @@ package shard
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -47,6 +48,7 @@ func (r *ShardReconciler) reconcileCellMaintenanceSurge(
 	explicitRequest := false
 	localExplicitRequest := false
 	baseUnsettled := false
+	localDesiredMissing := false
 	localInternalTrigger := false
 	for i := range cellPods.Items {
 		pod := &cellPods.Items[i]
@@ -57,7 +59,11 @@ func (r *ShardReconciler) reconcileCellMaintenanceSurge(
 			if isDesiredPooler(shard, pod) {
 				base := pod.DeepCopy()
 				delete(pod.Annotations, metadata.AnnotationMaintenanceSurge)
-				if err := r.Patch(ctx, pod, client.MergeFrom(base)); err != nil {
+				if err := r.Patch(
+					ctx,
+					pod,
+					client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
+				); err != nil {
 					return 0, false, fmt.Errorf(
 						"promote maintenance surge %s to desired capacity: %w",
 						pod.Name,
@@ -96,6 +102,7 @@ func (r *ShardReconciler) reconcileCellMaintenanceSurge(
 			pod := findPodByName(cellPods.Items, podName)
 			if pod == nil {
 				baseUnsettled = true
+				localDesiredMissing = localDesiredMissing || string(desiredPoolName) == poolName
 				continue
 			}
 			stable := isAvailablePooler(pod) &&
@@ -103,14 +110,8 @@ func (r *ShardReconciler) reconcileCellMaintenanceSurge(
 			if !stable {
 				baseUnsettled = true
 			}
-			if podNeedsUpdate(
-				pod,
-				shard,
-				string(desiredPoolName),
-				cellName,
-				desiredPool,
-				int(index),
-				r.Scheme,
+			if r.poolPodNeedsUpdate(
+				pod, shard, string(desiredPoolName), cellName, desiredPool, int(index),
 			) {
 				baseUnsettled = true
 				if stable && string(desiredPoolName) == poolName {
@@ -137,35 +138,6 @@ func (r *ShardReconciler) reconcileCellMaintenanceSurge(
 				activeLocalSurges++
 			}
 		}
-	}
-
-	needsNewSurge := !hasSurge &&
-		readyCount <= 1 &&
-		(localExplicitRequest || localInternalTrigger)
-	if needsNewSurge {
-		if rollout.HasSurgeStarted(cellName) {
-			return 0, false, nil
-		}
-		if err := r.createOrAdoptMaintenanceSurge(
-			ctx,
-			shard,
-			poolName,
-			cellName,
-			poolSpec,
-			existingPods,
-			existingPVCs,
-			replicas,
-		); err != nil {
-			return 0, false, err
-		}
-		rollout.SetSurgeStarted(cellName)
-		// Adoption marks the existing pod in place. Its old template still
-		// counts for disruption ordering this pass, unlike a newly built pod.
-		podName := BuildPoolPodName(shard, poolName, cellName, int(replicas))
-		if isMaintenanceSurge(existingPods[podName]) {
-			return 1, true, nil
-		}
-		return 0, true, nil
 	}
 
 	for _, pod := range existingPods {
@@ -198,7 +170,11 @@ func (r *ShardReconciler) reconcileCellMaintenanceSurge(
 		} else {
 			delete(pod.Annotations, metadata.AnnotationMaintenanceReady)
 		}
-		if err := r.Patch(ctx, pod, client.MergeFrom(base)); err != nil {
+		if err := r.Patch(
+			ctx,
+			pod,
+			client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
+		); err != nil {
 			return activeLocalSurges, false, fmt.Errorf(
 				"patch maintenance readiness on pod %s: %w",
 				pod.Name,
@@ -206,6 +182,39 @@ func (r *ShardReconciler) reconcileCellMaintenanceSurge(
 			)
 		}
 		actionTaken = true
+	}
+
+	needsNewSurge := !hasSurge && !localDesiredMissing && !disruptionInFlight(cellPods) &&
+		readyCount <= 1 && (localExplicitRequest || localInternalTrigger)
+	if needsNewSurge {
+		if rollout.HasSurgeStarted(cellName) {
+			return 0, false, nil
+		}
+		if err := r.createOrAdoptMaintenanceSurge(
+			ctx,
+			shard,
+			poolName,
+			cellName,
+			poolSpec,
+			existingPods,
+			existingPVCs,
+			replicas,
+		); err != nil {
+			var wait surgeSlotWait
+			if stderrors.As(err, &wait) {
+				rollout.block(wait.Error())
+				return activeLocalSurges, actionTaken, nil
+			}
+			return 0, false, err
+		}
+		rollout.SetSurgeStarted(cellName)
+		// Adoption marks the existing pod in place. Its old template still
+		// counts for disruption ordering this pass, unlike a newly built pod.
+		podName := BuildPoolPodName(shard, poolName, cellName, int(replicas))
+		if isMaintenanceSurge(existingPods[podName]) {
+			return 1, true, nil
+		}
+		return 0, true, nil
 	}
 
 	return activeLocalSurges, actionTaken, nil
@@ -235,10 +244,18 @@ func (r *ShardReconciler) createOrAdoptMaintenanceSurge(
 			pod.Annotations = make(map[string]string)
 		}
 		pod.Annotations[metadata.AnnotationMaintenanceSurge] = maintenanceAnnotationTrue
-		if err := r.Patch(ctx, pod, client.MergeFrom(base)); err != nil {
+		if err := r.Patch(
+			ctx,
+			pod,
+			client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
+		); err != nil {
 			return fmt.Errorf("adopt pod %s as maintenance surge: %w", pod.Name, err)
 		}
 		return nil
+	}
+
+	if err := r.checkSurgePriority(ctx, shard); err != nil {
+		return err
 	}
 
 	pvc := existingPVCs[pvcName]
@@ -256,7 +273,7 @@ func (r *ShardReconciler) createOrAdoptMaintenanceSurge(
 		if err != nil {
 			return fmt.Errorf("build maintenance surge PVC %s: %w", pvcName, err)
 		}
-		if err := r.Create(ctx, pvc); err != nil && !errors.IsAlreadyExists(err) {
+		if err := r.createUnderQuota(ctx, shard, pvc); err != nil && !errors.IsAlreadyExists(err) {
 			return fmt.Errorf("create maintenance surge PVC %s: %w", pvcName, err)
 		}
 	} else {
@@ -271,7 +288,14 @@ func (r *ShardReconciler) createOrAdoptMaintenanceSurge(
 		}
 	}
 
-	pod, err := BuildPoolPod(shard, poolName, cellName, poolSpec, int(index), r.Scheme)
+	pod, err := BuildPoolPod(
+		shard,
+		poolName,
+		cellName,
+		poolSpec,
+		int(index),
+		r.Scheme,
+		r.podOptions()...)
 	if err != nil {
 		return fmt.Errorf("build maintenance surge pod %s: %w", podName, err)
 	}
@@ -284,7 +308,7 @@ func (r *ShardReconciler) createOrAdoptMaintenanceSurge(
 		return nil
 	}
 	pod.Annotations[metadata.AnnotationMaintenanceSurge] = maintenanceAnnotationTrue
-	if err := r.Create(ctx, pod); err != nil && !errors.IsAlreadyExists(err) {
+	if err := r.createUnderQuota(ctx, shard, pod); err != nil && !errors.IsAlreadyExists(err) {
 		return fmt.Errorf("create maintenance surge pod %s: %w", podName, err)
 	}
 
@@ -454,4 +478,41 @@ func isAvailablePooler(pod *corev1.Pod) bool {
 		pod.DeletionTimestamp.IsZero() &&
 		pod.Annotations[metadata.AnnotationDrainState] == "" &&
 		isPodReady(pod)
+}
+
+// revokeUnsafeMaintenanceGrants is a read-only cache scan unless a grant
+// actually outlived its capacity. It never grants new maintenance here.
+func (r *ShardReconciler) revokeUnsafeMaintenanceGrants(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+) error {
+	requiresSurgePolicy := requiresTwoCellMaintenanceSurge(shard)
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(shard.Namespace),
+		client.MatchingLabels(metadata.GetSelectorLabels(shardPDBLabels(shard)))); err != nil {
+		return fmt.Errorf("list Pods to check maintenance grants: %w", err)
+	}
+	pods.Items = r.managedPoolPods(ctx, shard, pods.Items)
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Annotations[metadata.AnnotationMaintenanceReady] != maintenanceAnnotationTrue {
+			continue
+		}
+		cell := pod.Labels[metadata.LabelMultigresCell]
+		if requiresSurgePolicy &&
+			pod.Annotations[metadata.AnnotationMaintenanceRequested] == maintenanceAnnotationTrue &&
+			maintenanceCapacityAmong(shard, pods.Items, cell, pod.Name, isAvailablePooler) {
+			continue
+		}
+		base := pod.DeepCopy()
+		delete(pod.Annotations, metadata.AnnotationMaintenanceReady)
+		if err := r.Patch(
+			ctx,
+			pod,
+			client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
+		); err != nil {
+			return fmt.Errorf("revoke stale maintenance grant on Pod %s: %w", pod.Name, err)
+		}
+	}
+	return nil
 }

@@ -54,6 +54,7 @@ func (r *ShardReconciler) replaceUnready(
 			rollout.cell(string(poolName), string(cell)).rolling = true
 		}
 	}
+	rollout.generation = shard.Generation
 	return r.replaceUnreadyDriftedPod(ctx, shard, rollout, pods, observed)
 }
 

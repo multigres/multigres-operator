@@ -36,7 +36,7 @@ This alpha release is suitable for experimentation, demos, local testing, and fe
 ## Installation
 
 ### Prerequisites
-- Kubernetes v1.25+
+- Kubernetes v1.29+ for both the API server and nodes, with `SidecarContainers` enabled. The feature is beta and enabled by default starting in v1.29, and stable in v1.33.
 
 ### Quick Start
 
@@ -82,7 +82,7 @@ Multigres core and Multigres Operator are versioned separately. Documented relea
 
 | Release | Operator | Core | Kubernetes | PostgreSQL | Primary install path | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Initial OSS release | `v0.11.x` | `v0.1.x` | Kubernetes v1.25+ | PostgreSQL 17.x | Multigres Operator release manifests | Supported alpha |
+| Initial OSS release | `v0.11.x` | `v0.1.x` | Kubernetes v1.29+ with `SidecarContainers` enabled | PostgreSQL 17.x | Multigres Operator release manifests | Supported alpha |
 
 The quick start above uses Multigres Operator `v0.11.0`, which defaults runtime images to Multigres core `v0.1.0`.
 

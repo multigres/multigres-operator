@@ -207,7 +207,7 @@ func (r *ShardReconciler) poolCellRollout(
 			pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
 			continue
 		}
-		if podNeedsUpdate(pod, shard, poolName, cellName, poolSpec, int(i), r.Scheme) {
+		if r.poolPodNeedsUpdate(pod, shard, poolName, cellName, poolSpec, int(i)) {
 			drifted++
 		}
 	}
@@ -250,8 +250,9 @@ func (r *ShardReconciler) createMissingResources(
 			if buildErr != nil {
 				return 0, false, fmt.Errorf("failed to build PVC %s: %w", pvcName, buildErr)
 			}
-			if createErr := r.Create(
+			if createErr := r.createUnderQuota(
 				ctx,
+				shard,
 				desiredPVC,
 			); createErr != nil &&
 				!errors.IsAlreadyExists(createErr) {
@@ -300,6 +301,7 @@ func (r *ShardReconciler) createMissingResources(
 				poolSpec,
 				int(i),
 				r.Scheme,
+				r.podOptions()...,
 			)
 			if buildErr != nil {
 				return 0, false, fmt.Errorf("failed to build pod %s: %w", podName, buildErr)
@@ -314,8 +316,9 @@ func (r *ShardReconciler) createMissingResources(
 				disruptions.pending = true
 				continue
 			}
-			if createErr := r.Create(
+			if createErr := r.createUnderQuota(
 				ctx,
+				shard,
 				desiredPod,
 			); createErr != nil &&
 				!errors.IsAlreadyExists(createErr) {
@@ -355,6 +358,11 @@ func (r *ShardReconciler) createMissingResources(
 				continue
 			}
 			if !actionTaken {
+				if ok, err := r.poolReplacementAccepted(ctx, shard, pod); err != nil {
+					return 0, false, err
+				} else if !ok {
+					continue
+				}
 				logger.Info(
 					"Deleting terminal pool pod for recreation",
 					"pod",
@@ -392,7 +400,7 @@ func (r *ShardReconciler) createMissingResources(
 		}
 
 		// Check if it's drifted
-		isDrifted := podNeedsUpdate(pod, shard, poolName, cellName, poolSpec, int(i), r.Scheme)
+		isDrifted := r.poolPodNeedsUpdate(pod, shard, poolName, cellName, poolSpec, int(i))
 		if isDrifted {
 			driftedCount++
 		}
@@ -440,16 +448,38 @@ func isPodReady(pod *corev1.Pod) bool {
 // disappears from existingPods entirely — there is nothing left for the
 // per-pod checks below to flag as unhealthy. Without it, a pool/cell sitting
 // at zero pods for a slot (deleted, replacement not yet created) would look
-// indistinguishable from a pool that was never touched.
+// indistinguishable from a pool that was never touched. Only pods within
+// effectiveReplicas are counted: a pod beyond it, left by a lowered replica
+// count, must not stand in for a desired pod that is missing.
 func isPoolHealthy(
 	existingPods map[string]*corev1.Pod,
 	effectiveReplicas int32,
 	shard *multigresv1alpha1.Shard,
 ) bool {
-	//nolint:gosec // pod count will never exceed int32 capacity
-	if int32(len(existingPods)) < effectiveReplicas {
+	var desired int32
+	for _, pod := range existingPods {
+		if idx, ok := resolvePodIndex(pod.Name); ok && idx < int(effectiveReplicas) {
+			desired++
+		}
+	}
+	if desired < effectiveReplicas {
 		return false
 	}
+	return existingPoolPodsHealthy(existingPods, effectiveReplicas, shard)
+}
+
+// existingPoolPodsHealthy is isPoolHealthy without the count: it judges the
+// desired pods that exist and says nothing about one that does not. It is
+// the check for removing a pod beyond the replica count, from this pool/cell
+// or another of the shard. Such a pod is not one its pool is meant to have,
+// and it can be what keeps a missing desired pod from being created (it
+// holds the room in a full quota), so waiting for the missing pod before
+// removing it would wait on the removal itself.
+func existingPoolPodsHealthy(
+	existingPods map[string]*corev1.Pod,
+	effectiveReplicas int32,
+	shard *multigresv1alpha1.Shard,
+) bool {
 	for _, pod := range existingPods {
 		if idx, ok := resolvePodIndex(pod.Name); !ok || idx >= int(effectiveReplicas) {
 			continue
@@ -474,6 +504,14 @@ func isPoolHealthy(
 // shard is healthy per isPoolHealthy and no pod among pods, the shard's pool
 // Pods, is draining or terminating, extras included.
 func shardPodsHealthy(shard *multigresv1alpha1.Shard, pods []corev1.Pod) bool {
+	return shardPodsMeetHealthCheck(shard, pods, isPoolHealthy)
+}
+
+func shardPodsMeetHealthCheck(
+	shard *multigresv1alpha1.Shard,
+	pods []corev1.Pod,
+	healthy func(map[string]*corev1.Pod, int32, *multigresv1alpha1.Shard) bool,
+) bool {
 	podsByPoolCell := make(map[poolCell]map[string]*corev1.Pod, len(shard.Spec.Pools))
 	for i := range pods {
 		pod := &pods[i]
@@ -492,7 +530,7 @@ func shardPodsHealthy(shard *multigresv1alpha1.Shard, pods []corev1.Pod) bool {
 	for poolName, pool := range shard.Spec.Pools {
 		for _, cell := range pool.Cells {
 			group := podsByPoolCell[poolCell{string(poolName), string(cell)}]
-			if !isPoolHealthy(group, poolReplicas(pool), shard) {
+			if !healthy(group, poolReplicas(pool), shard) {
 				return false
 			}
 		}
@@ -606,6 +644,13 @@ func (r *ShardReconciler) handleScaleDown(
 
 	// Cleanup pods ready for deletion
 	for _, pod := range readyForDeletion {
+		if isLegacyStartupRepair(pod) {
+			if err := clearDrainAnnotations(ctx, r.Client, pod); err != nil {
+				return actionTaken, inProgress, err
+			}
+			continue
+		}
+
 		// A drain that started before a PVC it mounts began deleting stops
 		// short of deleting the pod; see terminating_pvc.go.
 		claim, err := podTerminatingClaim(ctx, r.disruptionReader(), pod)
@@ -631,6 +676,26 @@ func (r *ShardReconciler) handleScaleDown(
 			inProgress = true
 			disruptions.pending = true
 			continue
+		}
+		// A drain takes time, and the answer the API server gave when it
+		// started was about the spec and the admission policy of that
+		// moment. A pod whose place stays in the spec is deleted so that
+		// another is created under its name, so the question is asked again
+		// about the pod that would be created now. A refusal is recorded
+		// and the pod stays: it is the only object holding its name, and a
+		// refused create would leave the place empty with nothing in status
+		// saying why.
+		if index, ok := resolvePodIndex(pod.Name); ok && index < int(effectiveReplicas) {
+			accepted, err := r.poolReplacementAccepted(ctx, shard, pod)
+			if err != nil {
+				return actionTaken, inProgress, err
+			}
+			if !accepted {
+				logger.Info("Not deleting drained pod: its replacement is not accepted",
+					"pod", pod.Name)
+				inProgress = true
+				continue
+			}
 		}
 		logger.Info("Cleaning up pod in ready-for-deletion state", "pod", pod.Name)
 		if err := r.cleanupDrainedPod(ctx, shard, pod, poolName, poolSpec, replicas); err != nil {
@@ -986,7 +1051,7 @@ func (r *ShardReconciler) classifyDesiredPods(
 			continue
 		}
 		switch {
-		case !podNeedsUpdate(pod, shard, poolName, cellName, poolSpec, index, r.Scheme):
+		case !r.poolPodNeedsUpdate(pod, shard, poolName, cellName, poolSpec, index):
 			c.current = append(c.current, pod)
 		case role == "PRIMARY":
 			if !isPodReady(pod) {
@@ -1166,13 +1231,18 @@ func (r *ShardReconciler) requestMaintenanceSurge(
 	}
 	if err := r.createOrAdoptMaintenanceSurge(ctx, shard, poolName, cellName, poolSpec,
 		existingPods, existingPVCs, poolReplicas(poolSpec)); err != nil {
+		var wait surgeSlotWait
+		if stderrors.As(err, &wait) {
+			rollout.block(wait.Error())
+			return nil
+		}
 		return err
 	}
 	rollout.SetSurgeStarted(cellName)
 	return nil
 }
 
-// topoStrandedPod returns the first of pods, taken in order, that is stranded
+// topoStrandedPods returns pods in their input order that are stranded
 // on a previous global topology, or nil.
 //
 // podTopoDrifted only nominates candidates. The readiness gate it reads also
@@ -1183,11 +1253,11 @@ func (r *ShardReconciler) requestMaintenanceSurge(
 // current topology has been read and holds no live pooler for it. Failing to
 // read it counts as the pooler being present, leaving the gated path in
 // charge.
-func (r *ShardReconciler) topoStrandedPod(
+func (r *ShardReconciler) topoStrandedPods(
 	ctx context.Context,
 	shard *multigresv1alpha1.Shard,
 	pods []*corev1.Pod,
-) *corev1.Pod {
+) []*corev1.Pod {
 	var candidates []*corev1.Pod
 	for _, pod := range pods {
 		if podTopoDrifted(pod, shard) {
@@ -1217,17 +1287,12 @@ func (r *ShardReconciler) topoStrandedPod(
 			"error", err)
 		return nil
 	}
-	for _, pod := range candidates {
-		if !live[pod.Name] {
-			return pod
-		}
-	}
-	return nil
+	return slices.DeleteFunc(candidates, func(pod *corev1.Pod) bool { return live[pod.Name] })
 }
 
 // podTopoDrifted reports whether pod's multipooler points at a different
 // global topology (address or root) than the shard's spec while its pooler
-// readiness gate is not True. That makes it a candidate for topoStrandedPod,
+// readiness gate is not True. That makes it a candidate for topoStrandedPods,
 // which decides.
 func podTopoDrifted(pod *corev1.Pod, shard *multigresv1alpha1.Shard) bool {
 	if pod == nil || !pod.DeletionTimestamp.IsZero() ||
@@ -1400,6 +1465,22 @@ func (r *ShardReconciler) cleanupPodPVC(
 	return nil
 }
 
+// poolPodNeedsUpdate reports whether a pool pod differs from the pod the
+// operator would build for its place now. Every decision about drift goes
+// through it, so each compares against the same desired pod: the pod options
+// are part of what is hashed, and a caller that left them out would see every
+// pod as drifted, or a pod stale only for an option as current.
+func (r *ShardReconciler) poolPodNeedsUpdate(
+	existing *corev1.Pod,
+	shard *multigresv1alpha1.Shard,
+	poolName, cellName string,
+	poolSpec multigresv1alpha1.PoolSpec,
+	index int,
+) bool {
+	return podNeedsUpdate(
+		existing, shard, poolName, cellName, poolSpec, index, r.Scheme, r.podOptions()...)
+}
+
 // podNeedsUpdate checks if a pod requires recreation due to spec changes.
 // Since most pod fields are immutable, we rely on the pre-computed spec-hash annotation.
 func podNeedsUpdate(
@@ -1409,6 +1490,7 @@ func podNeedsUpdate(
 	poolSpec multigresv1alpha1.PoolSpec,
 	index int,
 	scheme *runtime.Scheme,
+	opts ...PodOption,
 ) bool {
 	// If it has a deletion timestamp, let it die
 	if !existing.DeletionTimestamp.IsZero() {
@@ -1423,7 +1505,7 @@ func podNeedsUpdate(
 
 	// Compute desired hash by building the ideal pod spec
 	// NOTE: BuildPoolPod doesn't make API calls, it's safe to call frequently.
-	desired, err := BuildPoolPod(shard, poolName, cellName, poolSpec, index, scheme)
+	desired, err := BuildPoolPod(shard, poolName, cellName, poolSpec, index, scheme, opts...)
 	if err != nil {
 		return false // Assume no update needed if we can't build it
 	}

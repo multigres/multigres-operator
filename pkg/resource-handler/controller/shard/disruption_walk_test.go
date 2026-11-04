@@ -77,6 +77,9 @@ func newWalkFixtureIn(
 		},
 		Status: multigresv1alpha1.ShardStatus{PodRoles: map[string]string{}},
 	}
+	filesystemBackups(shard)
+	shard.Spec.Images.PgBackRestd = "pgbackrestd:test"
+
 	for _, pool := range pools {
 		shard.Spec.Pools[multigresv1alpha1.PoolName(pool)] = multigresv1alpha1.PoolSpec{
 			Cells:           []multigresv1alpha1.CellName{multigresv1alpha1.CellName(cellOf(pool))},

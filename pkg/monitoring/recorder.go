@@ -139,4 +139,14 @@ func ForgetShard(shard, namespace string) {
 	shardPostureInconsistent.DeletePartialMatch(match)
 	shardHasPrimary.DeletePartialMatch(match)
 	poolPodsStuck.DeletePartialMatch(match)
+	shardStartupBlocked.DeletePartialMatch(match)
+}
+
+// SetShardStartupBlocked reports Pods whose pgBackRest startup is overdue.
+func SetShardStartupBlocked(shard, namespace string, count int) {
+	if count == 0 {
+		shardStartupBlocked.DeleteLabelValues(shard, namespace)
+		return
+	}
+	shardStartupBlocked.WithLabelValues(shard, namespace).Set(float64(count))
 }

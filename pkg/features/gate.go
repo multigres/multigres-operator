@@ -77,11 +77,17 @@ func (g Gate) gated(
 		}
 		return false, fmt.Errorf("getting namespace %q for reconcile gating: %w", ns, err)
 	}
-	nsDisabled := namespace.Labels[ReconcileLabel] == Disabled
-	if laptop {
-		return !nsDisabled, nil
+	return g.InNamespace(ns, namespace.Labels)(obj), nil
+}
+
+// InNamespace applies the same gate to objects in a namespace whose labels
+// the caller already read. Use it for cache scans, not repeated namespace Gets.
+func (g Gate) InNamespace(ns string, labels map[string]string) func(client.Object) bool {
+	disabled := labels[ReconcileLabel] == Disabled
+	if g.laptop != "" {
+		return func(client.Object) bool { return ns != g.laptop || !disabled }
 	}
-	return nsDisabled || obj.GetLabels()[ReconcileLabel] == Disabled, nil
+	return func(obj client.Object) bool { return disabled || obj.GetLabels()[ReconcileLabel] == Disabled }
 }
 
 // Wire adds the gate's event filter and the namespace re-enqueue watch to b.

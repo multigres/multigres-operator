@@ -494,6 +494,21 @@ func (p *poolerSim) tick(ctx context.Context) {
 		if !ok {
 			continue
 		}
+		// The multipooler cannot register before its native sidecars pass
+		// startup. Keep already-registered incarnations after a fault: they
+		// can still be serving, or topology can still name them.
+		if containerImage(pod, shardcontroller.PgBackRestSidecarContainerName) != "" {
+			p.mu.Lock()
+			registered := p.registered[registrationKey(k, pod.Namespace, string(pod.UID))]
+			p.mu.Unlock()
+			if !registered &&
+				!slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+					return c.Type == corev1.PodInitialized && c.Status == corev1.ConditionTrue
+				}) {
+				continue
+			}
+		}
+
 		g := group{
 			ns:         pod.Namespace,
 			topo:       k,

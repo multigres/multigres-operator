@@ -34,7 +34,7 @@ func TestMaintenanceSurgeLifecycleForRollingUpdate(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&corev1.Pod{}).
-		WithObjects(shard, target).
+		WithObjects(shard, target, surgeTestOtherCell(t, shard, pool, scheme)).
 		Build()
 	r := &ShardReconciler{
 		Client:   c,
@@ -307,6 +307,9 @@ func maintenanceSurgeTestShard() *multigresv1alpha1.Shard {
 			},
 		},
 		Spec: multigresv1alpha1.ShardSpec{
+			Images: multigresv1alpha1.ShardImages{
+				PgBackRestd: "registry/multigres@sha256:abc",
+			},
 			DatabaseName:     "postgres",
 			TableGroupName:   "default",
 			ShardName:        "0-inf",
@@ -358,4 +361,19 @@ func setReady(pod *corev1.Pod, ready bool) {
 		status = corev1.ConditionTrue
 	}
 	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: status}}
+}
+
+func surgeTestOtherCell(
+	t *testing.T,
+	shard *multigresv1alpha1.Shard,
+	pool multigresv1alpha1.PoolSpec,
+	scheme *runtime.Scheme,
+) *corev1.Pod {
+	t.Helper()
+	pod, err := BuildPoolPod(shard, "primary", "zone-b", pool, 0, scheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setReady(pod, true)
+	return pod
 }

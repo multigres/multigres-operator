@@ -3,7 +3,13 @@ package shard
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
+	"github.com/stretchr/testify/require"
 
 	"github.com/multigres/multigres/go/common/rpcclient"
 	"github.com/multigres/multigres/go/common/topoclient"
@@ -44,6 +50,9 @@ func fourToTwoFixture(
 			Labels:    map[string]string{metadata.LabelMultigresCluster: "cluster"},
 		},
 		Spec: multigresv1alpha1.ShardSpec{
+			Images: multigresv1alpha1.ShardImages{
+				PgBackRestd: "registry/multigres@sha256:abc",
+			},
 			DatabaseName:     "db",
 			TableGroupName:   "tg",
 			ShardName:        "0",
@@ -646,4 +655,76 @@ func observeHealthyDisruption(
 	r.PoolerClients = poolerclient.Static(rpc)
 	r.CreateTopoStore = func(*multigresv1alpha1.Shard) (topoclient.Store, error) { return store, nil }
 	return rpc, responses
+}
+
+func TestDisruptionBlockedIsLoggedAtABoundedCadence(t *testing.T) {
+	r, shard, groups, _, responses := fourToTwoFixture(t)
+	// A cohort member with no pod blocks the preflight with a posture error.
+	name := BuildPoolPodName(shard, "main", "b", 1)
+	target := groups["b"][name]
+	r.APIReader = r.Client
+	store, err := r.CreateTopoStore(shard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topo := store.(*disruptionTopo)
+	topo.poolers = slices.DeleteFunc(
+		topo.poolers,
+		func(p *topoclient.MultipoolerInfo) bool { return p.Id.Name == name },
+	)
+	if len(responses) == 0 {
+		t.Fatal("fixture has no pooler responses")
+	}
+	now := time.Now()
+	r.Clock = func() time.Time { return now }
+
+	var lines []string
+	logger := funcr.New(func(prefix, args string) {
+		lines = append(lines, args)
+	}, funcr.Options{})
+	ctx := logr.NewContext(t.Context(), logger)
+
+	preflight := func() {
+		t.Helper()
+		pods, err := r.listDisruptionPods(ctx, shard)
+		require.NoError(t, err)
+		view, _, err := r.observeDisruption(ctx, shard, pods, listedPodNames(pods.Items))
+		require.NoError(t, err)
+		require.NotNil(t, view)
+		chosen, refused, err := r.chooseReadyReplacement(ctx, shard, view,
+			[]disruptionCandidate{{pod: target, kind: disruptExtra}}, nil)
+		require.NoError(t, err)
+		require.Nil(t, chosen)
+		require.Contains(t, refused, name)
+	}
+	preflight()
+	if len(lines) != 1 {
+		t.Fatalf("first block not logged exactly once: %q", lines)
+	}
+	for _, want := range []string{"Disruption blocked", name, "reason"} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("log line %q lacks %q", lines[0], want)
+		}
+	}
+	now = now.Add(disruptionBlockedLogEvery - time.Second)
+	preflight()
+	if len(lines) != 1 {
+		t.Fatalf("repeat within the cadence was logged: %q", lines)
+	}
+	now = now.Add(2 * time.Second)
+	preflight()
+	if len(lines) != 2 {
+		t.Fatalf("block past the cadence was not logged again: %q", lines)
+	}
+
+	// A pod that was blocked once and never again leaves no entry behind:
+	// the next block of another pod past the cadence drops it.
+	now = now.Add(disruptionBlockedLogEvery)
+	other := target.DeepCopy()
+	other.Name = "gone-since"
+	r.logDisruptionBlocked(ctx, shard, other, context.Canceled)
+	if _, kept := r.disruptionLoggedAt[client.ObjectKeyFromObject(target).String()]; kept ||
+		len(r.disruptionLoggedAt) != 1 {
+		t.Fatalf("entries past the cadence were kept: %v", r.disruptionLoggedAt)
+	}
 }

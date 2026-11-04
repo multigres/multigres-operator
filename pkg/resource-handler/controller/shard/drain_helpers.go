@@ -7,6 +7,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
@@ -95,9 +97,19 @@ func (r *ShardReconciler) requestDrain(
 // deleteObservedPod binds deletion to both the identity and state that the
 // caller judged. A replacement or status change is left for a later pass.
 func (r *ShardReconciler) deleteObservedPod(ctx context.Context, pod *corev1.Pod) error {
-	return r.Delete(
+	err := r.Delete(
 		ctx,
 		pod,
 		client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion},
 	)
+	// A 404 also proves absence even when the informer still has this Pod.
+	if err == nil || apierrors.IsNotFound(err) {
+		if pass, _ := ctx.Value(replacementPassKey{}).(*replacementPass); pass != nil {
+			if pass.deletedPods == nil {
+				pass.deletedPods = map[string]bool{}
+			}
+			pass.deletedPods[pod.Name] = true
+		}
+	}
+	return err
 }
