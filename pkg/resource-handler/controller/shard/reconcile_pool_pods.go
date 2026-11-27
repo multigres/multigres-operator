@@ -119,6 +119,14 @@ func (r *ShardReconciler) reconcilePoolPods(
 	if err != nil {
 		return err
 	}
+	// Keep desired surge capacity separate from disruption requests: a cell
+	// that acted here may not nominate anything, but its drift still counts.
+	if maintenanceSurges > 0 {
+		if rollout.keptSurges == nil {
+			rollout.keptSurges = map[poolCell]int32{}
+		}
+		rollout.keptSurges[poolCell{poolName, cellName}] = maintenanceSurges
+	}
 	if surgeAction {
 		// The surge pod or PVC this pass created or waits on ends in a watch
 		// event.
@@ -354,7 +362,11 @@ func (r *ShardReconciler) createMissingResources(
 					"phase",
 					pod.Status.Phase,
 				)
-				if delErr := r.Delete(ctx, pod); delErr != nil && !errors.IsNotFound(delErr) {
+				if delErr := r.deleteObservedPod(
+					ctx,
+					pod,
+				); delErr != nil &&
+					!errors.IsNotFound(delErr) {
 					return 0, false, fmt.Errorf(
 						"failed to delete terminal pod %s: %w",
 						pod.Name,
@@ -628,7 +640,7 @@ func (r *ShardReconciler) handleScaleDown(
 				err,
 			)
 		}
-		if err := r.Delete(ctx, pod); err != nil && !errors.IsNotFound(err) {
+		if err := r.deleteObservedPod(ctx, pod); err != nil && !errors.IsNotFound(err) {
 			return actionTaken, inProgress, fmt.Errorf(
 				"failed to delete ready-for-deletion pod %s: %w",
 				pod.Name,
@@ -678,7 +690,8 @@ type shardRolloutTracker struct {
 	// cells records, per pool/cell, the disruptions its maintenance left for
 	// the walk to decide. A pool/cell that acted or has a drain in progress
 	// asks for none.
-	cells map[poolCell]*cellDisruptions
+	cells      map[poolCell]*cellDisruptions
+	keptSurges map[poolCell]int32
 	// generation is the Shard generation pool maintenance read its spec
 	// from. The walk acts on cells only while the shard is still on it.
 	generation int64

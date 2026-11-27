@@ -1119,7 +1119,15 @@ func TestHandleScaleDown_ConcurrentDrainPrevention(t *testing.T) {
 
 			existingPods := make(map[string]*corev1.Pod, len(tc.pods))
 			for _, p := range tc.pods {
-				existingPods[p.Name] = p
+				live := &corev1.Pod{}
+				if err := fakeClient.Get(
+					t.Context(),
+					client.ObjectKeyFromObject(p),
+					live,
+				); err != nil {
+					t.Fatal(err)
+				}
+				existingPods[p.Name] = live
 			}
 
 			poolSpec := multigresv1alpha1.PoolSpec{}

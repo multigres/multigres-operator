@@ -45,6 +45,7 @@ const (
 	ManagerShardGuard      = "multigres-shard-guard"
 	ManagerShardReadiness  = "multigres-shard-readiness"
 	ManagerShardBackup     = "multigres-shard-backup"
+	ManagerShardRollout    = "multigres-shard-rollout"
 	ManagerShardLastBackup = "multigres-shard-last-backup"
 	ManagerTopoServerGuard = "multigres-toposerver-guard"
 	ManagerEtcdMaintenance = "multigres-etcd-maintenance"
@@ -76,7 +77,7 @@ func Managers() []string {
 	m := []string{
 		ManagerCluster, ManagerTableGroup, ManagerCell, ManagerTopoServer,
 		ManagerShard, ManagerShardGuard, ManagerShardReadiness, ManagerShardBackup,
-		ManagerShardLastBackup,
+		ManagerShardLastBackup, ManagerShardRollout,
 		ManagerTopoServerGuard, ManagerEtcdMaintenance,
 	}
 	slices.Sort(m)
