@@ -451,11 +451,7 @@ func (r *ShardReconciler) ensureLitePod(
 		"currentHash", existing.Annotations[metadata.AnnotationSpecHash],
 		"desiredHash", desired.Annotations[metadata.AnnotationSpecHash],
 	)
-	if err := r.Delete(
-		ctx,
-		existing,
-		client.Preconditions{UID: &existing.UID},
-	); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.deleteObservedPod(ctx, existing); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete pod %s: %w", existing.Name, err)
 	}
 	r.Recorder.Eventf(

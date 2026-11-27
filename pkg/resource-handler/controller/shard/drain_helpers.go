@@ -34,7 +34,7 @@ func resolvePodRole(shard *multigresv1alpha1.Shard, podName string) string {
 // clearDrainAnnotations removes all drain annotations from a pod via merge patch,
 // cancelling a drain that is no longer needed (e.g. scale-down reversed).
 func clearDrainAnnotations(ctx context.Context, k8sClient client.Client, pod *corev1.Pod) error {
-	patch := client.MergeFrom(pod.DeepCopy())
+	patch := client.MergeFromWithOptions(pod.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	delete(pod.Annotations, metadata.AnnotationDrainState)
 	delete(pod.Annotations, metadata.AnnotationDrainRequestedAt)
 	delete(pod.Annotations, metadata.AnnotationDrainReason)
@@ -46,7 +46,12 @@ func clearDrainAnnotations(ctx context.Context, k8sClient client.Client, pod *co
 
 // initiateDrain sets the drain-requested annotation on a pod via merge patch.
 func (r *ShardReconciler) initiateDrain(ctx context.Context, pod *corev1.Pod) error {
-	return r.requestDrain(ctx, pod, client.MergeFrom(pod.DeepCopy()), "")
+	return r.requestDrain(
+		ctx,
+		pod,
+		client.MergeFromWithOptions(pod.DeepCopy(), client.MergeFromWithOptimisticLock{}),
+		"",
+	)
 }
 
 // initiateJudgedDrain requests the drain of pod exactly as the disruption
@@ -85,4 +90,14 @@ func (r *ShardReconciler) requestDrain(
 		return fmt.Errorf("failed to initiate drain for pod %s: %w", pod.Name, err)
 	}
 	return nil
+}
+
+// deleteObservedPod binds deletion to both the identity and state that the
+// caller judged. A replacement or status change is left for a later pass.
+func (r *ShardReconciler) deleteObservedPod(ctx context.Context, pod *corev1.Pod) error {
+	return r.Delete(
+		ctx,
+		pod,
+		client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion},
+	)
 }

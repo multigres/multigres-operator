@@ -96,7 +96,7 @@ func UpdateDrainState(
 	pod *corev1.Pod,
 	newState string,
 ) (bool, error) {
-	patch := client.MergeFrom(pod.DeepCopy())
+	patch := client.MergeFromWithOptions(pod.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	if pod.Annotations == nil {
 		pod.Annotations = make(map[string]string)
 	}
