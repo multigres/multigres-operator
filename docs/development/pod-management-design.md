@@ -529,16 +529,7 @@ When scaling down, the operator must choose which pod to delete. The selection a
 
 ### DRAINED Pooler Replacement
 
-> [!WARNING]
-> **Obsolete: needs rewrite.** This section (and the other `DRAINED` references in this design doc) describes the retired "stand-in replica" model. Multigres no longer emits the `DRAINED` topology role (`PoolerType.DRAINED` is deprecated and never produced); quarantined poolers are reported without deleting their pods or data PVCs. The stand-in machinery has been removed from the operator. This narrative should be rewritten around quarantine remediation; it is left in place here pending that rewrite.
-
-Multiorch may mark a pooler as `DRAINED` in etcd independently of the operator (e.g., during internal recovery or rebalancing). When this happens, the operator must:
-
-1. **Detect the DRAINED pooler** by reading etcd topology during reconciliation and comparing `PoolerType` for each pod's `service-id`
-2. **Create a replacement pod** to maintain the `replicasPerCell` count — the DRAINED pod no longer participates in quorum, so a new replica is needed
-3. **Clean up the DRAINED pod** using the drain state machine from [§6](#graceful-scale-down-sequence) — since the pooler is already DRAINED, it can skip straight to removing from `synchronous_standby_names` (if still listed) and then deleting the pod and PVC
-
-The key insight is that the operator's reconcile loop compares the **desired healthy replica count** (`replicasPerCell`) against the **actual healthy count** (pods whose etcd entry is PRIMARY or REPLICA, not DRAINED). A DRAINED pod counts as a deficit, triggering both scale-up (create replacement) and cleanup (remove the drained pod).
+The old stand-in replacement flow has been retired. See [the supervised quarantine and topology migration policy](pod-management-architecture.md#quarantine-checks-during-topology-migration).
 
 ---
 

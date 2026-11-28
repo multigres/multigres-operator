@@ -208,10 +208,20 @@ The drain state machine coordinates pod removal within the shard controller. The
 
 When choosing which pod to remove during scale-down:
 
-1. **Exclude the primary and quarantined pods.** If a primary is the only extra pod, the Shard reports that leadership must be transferred to a retained pod before it can finish scale-down. If the handoff changes only topology, annotate the Shard to trigger a fresh observation. Quarantined pods require supervised recovery, even with a healthy backup.
-2. **Prefer non-ready pods among eligible candidates.** The controller refreshes the quarantine lifecycle before removing a candidate.
-3. **Among equally eligible pods, select the highest index.** This makes the order deterministic.
-4. **If no safe candidate is found, retain the pods and claims.**
+1. **Exclude quarantined Pods and Pods retained for their observed quarantine.** Clearing lifecycle does not release the same Pod UID. Supervised recovery can retire the held Pod after verifying that it cannot serve writes or be promoted.
+2. **Prefer non-primary, non-ready candidates.** A non-quarantined extra primary can still be selected as on main. The controller does not claim it is waiting for a handoff in this path.
+3. **Among equally eligible Pods, select the highest index.** If no eligible candidate remains, retain the Pods and claims.
+
+### Quarantine checks during topology migration
+
+Shard status records the last verified operator-configured topology and its predecessor, including the etcd cluster ID and TLS Secret references. An old Pod can match a recorded source but never supplies the address or credentials for a connection. If the source is not in recorded history, the operator retains the Pod and claim and reports `QuarantineTopologyClearance=False`, reason `SourceUnverified`.
+
+After fencing the old topology against both writes and promotions, an authorized operator can attest that a missing-history source no longer needs to be consulted. Set the Shard annotation `multigres.com/supervised-topology-clearance` to the exact value in the condition message: `<shard generation> <old endpoint> <old root path>`. The annotation does not authorize a connection to that endpoint. It is bound to the current Shard generation and cannot override a known quarantine hold. `QuarantineTopologyClearance=True`, reason `SupervisedClearance`, records acceptance. Remove the annotation after the cutover. If the known source cannot be reached, restore its trusted endpoint for observation or retire its Pods under supervision.
+
+### Risk: topology and Kubernetes are separate systems
+
+Final cleanup reads lifecycle as late as possible and conditions Pod deletes on UID and resourceVersion. A first quarantine or promotion can still happen in topology after that read without changing the Pod resourceVersion. This residual race also exists on main. Closing it requires a promotion-side fence in Multigres that remains held through the destructive write.
+
 
 ### Safety Guarantees
 
