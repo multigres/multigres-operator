@@ -423,7 +423,7 @@ func (r *ShardReconciler) handlePendingDeletion(
 		case "":
 			// Not draining yet — initiate drain.
 			logger.Info("Initiating drain for PendingDeletion", "pod", pod.Name)
-			if err := r.initiateDrain(ctx, pod); err != nil {
+			if err := r.initiateDrain(ctx, shard, pod); err != nil {
 				return ctrl.Result{}, fmt.Errorf(
 					"failed to initiate drain for pod %s: %w", pod.Name, err)
 			}

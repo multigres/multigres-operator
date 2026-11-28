@@ -46,9 +46,10 @@ var simCells = []string{defaultSimCell, secondSimCell}
 type topoRegistry struct {
 	ctx context.Context
 
-	mu     sync.Mutex
-	stores map[topoKey]topoclient.Store
-	facts  map[topoKey]*memorytopo.Factory
+	mu          sync.Mutex
+	stores      map[topoKey]topoclient.Store
+	facts       map[topoKey]*memorytopo.Factory
+	unavailable map[topoKey]bool
 }
 
 type topoKey struct{ address, root string }
@@ -107,11 +108,31 @@ func (r *topoRegistry) closeAll() error {
 	return errors.Join(errs...)
 }
 
+// failConnections makes the operator's topology dial seam fail without
+// erasing old registrations or changing simulated PostgreSQL's serving state.
+func (r *topoRegistry) failConnections(k topoKey) func() {
+	r.mu.Lock()
+	if r.unavailable == nil {
+		r.unavailable = map[topoKey]bool{}
+	}
+	r.unavailable[k] = true
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		delete(r.unavailable, k)
+		r.mu.Unlock()
+	}
+}
+
 func (r *topoRegistry) client(k topoKey) (topoclient.Store, error) {
 	r.Store(k)
 	r.mu.Lock()
 	factory := r.facts[k]
+	unavailable := r.unavailable[k]
 	r.mu.Unlock()
+	if unavailable {
+		return nil, errors.New("simulated topology connection failure")
+	}
 	return topoclient.NewWithFactory(
 		factory, "", []string{""}, topoclient.NewDefaultTopoConfig(),
 	), nil

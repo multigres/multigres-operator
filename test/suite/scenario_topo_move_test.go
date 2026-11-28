@@ -1,38 +1,28 @@
 package suite
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	cm "github.com/multigres/multigres/go/pb/clustermetadata"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/util/metadata"
 	"github.com/multigres/testkit/ctrltest"
 )
 
-// TestGlobalTopoMove moves a live, healthy cluster from its managed global
-// topology onto an external one and back, and requires every pool pod to end
-// up on the new topology with the cluster Healthy each time.
-//
-// A pool pod still started against the old topology registers only there, so
-// the topology the shard now reads never observes it and its readiness gate
-// stays False. Every gate on the ordinary rolling update waits for Ready
-// poolers, so before the shard controller learned to replace such stranded pods
-// regardless, this deadlocked: the shard could not become healthy until its
-// pods rolled, and would not roll them until it was healthy.
-//
-// The managed TopoServer must outlive the move: while pooler registrations
-// are held, no replacement pod can be observed on the external topology, the
-// cluster cannot become Healthy, and the TopoServer and its etcd volumes have
-// to survive that. Released, the move finishes and both are retired; the
-// fixture's WhenDeleted=Delete takes the volumes with it. The fake's in-memory
-// copy of the managed topology is forgotten only once those volumes are
-// deleting, which is what makes the return leg a real move to an empty
-// topology rather than a return to one still holding every pooler the shard
-// ever registered there.
+// TestGlobalTopoMove protects a live primary registered on the old topology.
+// Neither an empty destination nor a false readiness gate proves that the
+// old serving path is fenced. A supervised cutover is simulated by retiring
+// the old cohort in the fixture, at which point owned Pod deletes wake the
+// reconcile and the eventually healthy replacement permits retirement.
 func TestGlobalTopoMove(t *testing.T) {
 	c := newCase(t)
 	cluster := c.MinimalCluster("topo-move")
@@ -42,25 +32,42 @@ func TestGlobalTopoMove(t *testing.T) {
 	c.Logf("managed global topology: %s %s", managed.address, managed.root)
 
 	external := c.externalTopoFor()
-	release := poolers.HoldRegistrations(c.NS)
-	defer release()
+	oldPods, err := c.poolPods()
+	c.NoError(err, "list old pool pods")
+	entries, err := topo.Store(managed).
+		GetMultipoolersByCell(context.Background(), defaultSimCell, nil)
+	c.NoError(err, "read old pooler registrations")
+	var primary string
+	for _, entry := range entries {
+		if entry.GetRoutingState().GetRole() == cm.RoutingRole_ROUTING_ROLE_PRIMARY {
+			primary = entry.GetId().GetName()
+		}
+	}
+	newEntries, err := topo.Store(external).
+		GetMultipoolersByCell(context.Background(), defaultSimCell, nil)
+	c.NoError(err, "read new pooler registrations")
+	if len(newEntries) != 0 {
+		c.Fatalf("destination topology is not empty")
+	}
+	if primary == "" {
+		c.Fatalf("old topology has no registered primary")
+	}
+	c.Logf("old primary: %s", primary)
+
 	c.updateCluster(cluster, func(got *MultigresCluster) {
 		got.Spec.GlobalTopoServer = externalTopoSpec(external)
 	})
-	c.Eventually(30*time.Second, "a pool pod to be started on the external topology", func() error {
-		pods, err := c.poolPods()
-		if err != nil {
-			return err
-		}
-		for i := range pods {
-			if got, _ := podTopo(&pods[i]); got == external {
-				return nil
-			}
-		}
-		return errors.New("no pool pod on the external topology yet")
-	})
-	c.requireManagedTopoKept(5 * time.Second)
-	release()
+	c.Eventually(
+		30*time.Second,
+		"topology migration blocked without requesting a drain",
+		func() error {
+			c.requireOldPoolPodsUndisturbed(oldPods)
+			return c.topologyMigrationBlock(external)
+		},
+	)
+	c.requireManagedTopoKept(2 * time.Second)
+	c.requireOldPoolPodsUndisturbed(oldPods)
+	c.retireOldCohortInFixture(managed)
 
 	c.waitForPoolPodsOn(external)
 	c.WaitForClusterHealthy(cluster)
@@ -94,6 +101,7 @@ func TestGlobalTopoMove(t *testing.T) {
 		}
 		return nil
 	})
+	c.retireOldCohortInFixture(external)
 	c.waitForPoolPodsOn(managed)
 	c.WaitForClusterHealthy(cluster)
 }
@@ -111,6 +119,7 @@ func TestGlobalTopoMove_UnhealthyOldTopoServer(t *testing.T) {
 	c := newCase(t)
 	cluster := c.MinimalCluster("topo-sick")
 	c.WaitForClusterHealthy(cluster)
+	managed := c.shardTopo()
 
 	etcdPod := cluster.Name + "-global-topo-0"
 	c.FaultPods(func(pod *corev1.Pod) *ctrltest.PodFault {
@@ -138,19 +147,28 @@ func TestGlobalTopoMove_UnhealthyOldTopoServer(t *testing.T) {
 	c.updateCluster(cluster, func(got *MultigresCluster) {
 		got.Spec.GlobalTopoServer = externalTopoSpec(external)
 	})
+	c.Eventually(
+		30*time.Second,
+		"topology migration blocked",
+		func() error { return c.topologyMigrationBlock(external) },
+	)
+	c.retireOldCohortInFixture(managed)
 	c.waitForPoolPodsOn(external)
 	c.waitForManagedTopoRetired()
 }
 
-// TestGlobalTopoMove_DeadOldEtcd moves a cluster whose managed etcd has no
-// serving member at all, every pod crashlooping, and requires it to be retired
-// anyway: the external server's own membership shows the managed etcd is not
-// behind it, which needs nothing from the dead etcd. Waiting until the old etcd
-// answers would keep a cluster that moved off a broken etcd stuck on it.
+// TestGlobalTopoMove_DeadOldEtcd verifies that a topology connection failure
+// is not a serving or promotion fence. Managed topology retirement remains
+// possible after the old poolers are retired in a supervised cutover, without
+// needing a working connection to the old etcd.
 func TestGlobalTopoMove_DeadOldEtcd(t *testing.T) {
 	c := newCase(t)
 	cluster := c.MinimalCluster("topo-dead")
 	c.WaitForClusterHealthy(cluster)
+	managed := c.shardTopo()
+	oldPods, err := c.poolPods()
+	c.NoError(err, "list old pool pods")
+	c.Cleanup(topo.failConnections(managed))
 
 	etcdPrefix := cluster.Name + "-global-topo-"
 	c.FaultPods(func(pod *corev1.Pod) *ctrltest.PodFault {
@@ -168,6 +186,17 @@ func TestGlobalTopoMove_DeadOldEtcd(t *testing.T) {
 	c.updateCluster(cluster, func(got *MultigresCluster) {
 		got.Spec.GlobalTopoServer = externalTopoSpec(external)
 	})
+	c.Eventually(
+		30*time.Second,
+		"topology migration blocked",
+		func() error {
+			c.requireOldPoolPodsUndisturbed(oldPods)
+			return c.topologyMigrationBlock(external)
+		},
+	)
+	c.requireManagedTopoKept(2 * time.Second)
+	c.requireOldPoolPodsUndisturbed(oldPods)
+	c.retireOldCohortInFixture(managed)
 	c.waitForPoolPodsOn(external)
 	c.waitForManagedTopoRetired()
 }
@@ -184,6 +213,7 @@ func TestGlobalTopoMove_RetainSetWithTheMove(t *testing.T) {
 	c := newCase(t)
 	cluster := c.MinimalCluster("topo-retain")
 	c.WaitForClusterHealthy(cluster)
+	managed := c.shardTopo()
 
 	external := c.externalTopoFor()
 	c.updateCluster(cluster, func(got *MultigresCluster) {
@@ -193,6 +223,12 @@ func TestGlobalTopoMove_RetainSetWithTheMove(t *testing.T) {
 		}
 		got.Spec.GlobalTopoServer = spec
 	})
+	c.Eventually(
+		30*time.Second,
+		"topology migration blocked",
+		func() error { return c.topologyMigrationBlock(external) },
+	)
+	c.retireOldCohortInFixture(managed)
 	c.waitForPoolPodsOn(external)
 	c.waitForManagedTopoRetired()
 
@@ -216,6 +252,67 @@ func TestGlobalTopoMove_RetainSetWithTheMove(t *testing.T) {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
+}
+
+// The simulator has no external fencing API. Deleting its old Pods stands in
+// for a supervised retirement, not an example of fencing a real data plane.
+func (c *C) retireOldCohortInFixture(old topoKey) {
+	c.Helper()
+	pods, err := c.poolPods()
+	c.NoError(err, "list pool pods for simulated cutover")
+	for i := range pods {
+		if k, ok := podTopo(&pods[i]); ok && k == old {
+			c.NoError(c.Delete(&pods[i]), "retire old pool pod %s", pods[i].Name)
+		}
+	}
+}
+
+func (c *C) requireOldPoolPodsUndisturbed(original []corev1.Pod) {
+	c.Helper()
+	pods, err := c.poolPods()
+	c.NoError(err, "list current pool pods")
+	uids := map[string]types.UID{}
+	for _, pod := range original {
+		uids[pod.Name] = pod.UID
+	}
+	if len(pods) != len(uids) {
+		c.Fatalf("pool count changed before cutover: %d (was %d)", len(pods), len(uids))
+	}
+	for _, pod := range pods {
+		if pod.UID != uids[pod.Name] || !pod.DeletionTimestamp.IsZero() ||
+			pod.Annotations[metadata.AnnotationDrainState] != "" {
+			c.Fatalf(
+				"old pool pod %s changed before cutover: uid=%s deleting=%v drain=%q",
+				pod.Name,
+				pod.UID,
+				!pod.DeletionTimestamp.IsZero(),
+				pod.Annotations[metadata.AnnotationDrainState],
+			)
+		}
+	}
+}
+
+func (c *C) topologyMigrationBlock(next topoKey) error {
+	shards := &ShardList{}
+	if err := c.List(shards); err != nil {
+		return err
+	}
+	if len(shards.Items) != 1 {
+		return fmt.Errorf("expected one Shard, got %d", len(shards.Items))
+	}
+	shard := &shards.Items[0]
+	ref := shard.Spec.GlobalTopoServer
+	cond := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate")
+	if ref.Address != next.address || ref.RootPath != next.root || cond == nil ||
+		cond.Reason != multigresv1alpha1.ReasonTopologyMigrationBlocked || cond.ObservedGeneration != shard.Generation {
+		return fmt.Errorf(
+			"expected blocked topology migration to %v, got %v with condition %+v",
+			next,
+			ref.Address,
+			cond,
+		)
+	}
+	return nil
 }
 
 // externalTopoFor is the external global topology a test in c's namespace

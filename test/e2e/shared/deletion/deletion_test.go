@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -19,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	shardcontroller "github.com/multigres/multigres-operator/pkg/resource-handler/controller/shard"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 	"github.com/multigres/multigres-operator/test/e2e/framework"
 )
@@ -146,6 +148,8 @@ func TestClusterDeletionAfterSwitchingToExternalTopo(t *testing.T) {
 		t.Fatalf("switch cluster to external topology: %v", err)
 	}
 
+	retireOldCohortForCutover(t, c, ns, cr.Name)
+
 	waitForObjectsDeleted(t, c, 10*time.Minute,
 		objectToDelete{
 			key:         client.ObjectKey{Namespace: ns, Name: topoStatefulSet.Name},
@@ -211,6 +215,88 @@ func TestClusterDeletionAfterSwitchingToExternalTopo(t *testing.T) {
 		}
 		if !pvc.DeletionTimestamp.IsZero() {
 			t.Errorf("retained non-topo PVC %q is unexpectedly terminating", name)
+		}
+	}
+}
+
+// This isolated test cluster has no client writes. The fixture stops the old
+// multiorch election process and gracefully retires the pool pods as the
+// supervised part of the cutover. The operator waits for the old pods to go.
+func retireOldCohortForCutover(t *testing.T, c client.Client, ns, clusterName string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if err := wait.PollUntilContextCancel(
+		ctx,
+		time.Second,
+		true,
+		func(ctx context.Context) (bool, error) {
+			shards := &multigresv1alpha1.ShardList{}
+			if err := c.List(ctx, shards, client.InNamespace(ns)); err != nil {
+				return false, err
+			}
+			if len(shards.Items) == 0 {
+				return false, nil
+			}
+			for _, shard := range shards.Items {
+				condition := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate")
+				if condition == nil || condition.Reason != "TopologyMigrationBlocked" {
+					return false, nil
+				}
+			}
+			return true, nil
+		},
+	); err != nil {
+		t.Fatalf("wait for topology migration interlock: %v", err)
+	}
+	orchLabels := client.MatchingLabels{
+		metadata.LabelMultigresCluster: clusterName,
+		metadata.LabelAppComponent:     shardcontroller.MultiorchComponentName,
+	}
+	deployments := &appsv1.DeploymentList{}
+	if err := c.List(
+		ctx,
+		deployments,
+		client.InNamespace(ns),
+		orchLabels,
+	); err != nil ||
+		len(deployments.Items) == 0 {
+		t.Fatalf("list old multiorch deployments: count=%d err=%v", len(deployments.Items), err)
+	}
+	for i := range deployments.Items {
+		d := &deployments.Items[i]
+		base := d.DeepCopy()
+		d.Spec.Replicas = ptr.To(int32(0))
+		if err := c.Patch(ctx, d, client.MergeFrom(base)); err != nil {
+			t.Fatalf("stop old multiorch %s: %v", d.Name, err)
+		}
+	}
+	if err := wait.PollUntilContextCancel(
+		ctx,
+		time.Second,
+		true,
+		func(ctx context.Context) (bool, error) {
+			pods := &corev1.PodList{}
+			err := c.List(ctx, pods, client.InNamespace(ns), orchLabels)
+			return len(pods.Items) == 0, err
+		},
+	); err != nil {
+		t.Fatalf("wait for old multiorch pods to stop: %v", err)
+	}
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels{
+		metadata.LabelMultigresCluster: clusterName,
+		metadata.LabelAppComponent:     shardcontroller.PoolComponentName,
+	}); err != nil || len(pods.Items) == 0 {
+		t.Fatalf("list old pool pods: count=%d err=%v", len(pods.Items), err)
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Annotations[metadata.AnnotationDrainState] != "" {
+			t.Fatalf("old pool pod %s has a drain before supervised cutover", pod.Name)
+		}
+		if err := c.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil {
+			t.Fatalf("retire old pool pod %s: %v", pod.Name, err)
 		}
 	}
 }

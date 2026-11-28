@@ -9,6 +9,9 @@ import (
 // Standard Kubernetes label keys following kubernetes.io conventions.
 //
 // See: https://kubernetes.io/docs/concepts/overview/working-with-objects/common-labels/
+// ComponentShardPool identifies Pods hosting a Shard pooler.
+const ComponentShardPool = "shard-pool"
+
 const (
 	// LabelAppName is the standard label key for the application name.
 	LabelAppName = "app.kubernetes.io/name"
@@ -153,6 +156,9 @@ const (
 	// AnnotationDrainRequestedAt stores the RFC3339 timestamp of when the drain
 	// was first requested. Used to detect failover timeouts.
 	AnnotationDrainRequestedAt = "drain.multigres.com/requested-at"
+
+	// AnnotationDrainOrigin binds a drain plan to its Pod UID and Shard revision.
+	AnnotationDrainOrigin = "drain.multigres.com/origin"
 
 	// AnnotationMaintenanceRequested asks the operator to provision enough
 	// same-cell capacity for this pod to be voluntarily evicted. Maintenance

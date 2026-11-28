@@ -15,7 +15,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/data-handler/topo"
@@ -26,7 +28,8 @@ import (
 // globalTopoRetireRequeue is how often a cluster that has moved to an
 // external global topology rechecks whether the move has finished. The
 // controller does not watch pods, and the last pod to move may change
-// nothing it does watch.
+// nothing it does watch. A manual cutover hold is reported by a Shard and
+// clears through its watch instead.
 const globalTopoRetireRequeue = 15 * time.Second
 
 // managedGlobalTopoAddress is the client address of the global TopoServer the
@@ -81,8 +84,8 @@ func (r *MultigresClusterReconciler) retireManagedGlobalTopo(
 			"Keeping the managed global TopoServer until the move to the external one finishes",
 			"topoServer", ts.Name, "waitingFor", w.reason, "detail", w.detail,
 		)
-		// The cluster stays Healthy while this waits, so without an event a
-		// TopoServer that never goes away has no explanation on the resource. The
+		// Some retirement waits occur after the cluster becomes Healthy.
+		// The event explains why the managed topology is still present. The
 		// message carries only the stable reason, so the recorder aggregates the
 		// repeats of a 15s requeue; the changing detail is in the log line.
 		eventType, eventReason := corev1.EventTypeNormal, "GlobalTopoRetireWaiting"
@@ -91,6 +94,9 @@ func (r *MultigresClusterReconciler) retireManagedGlobalTopo(
 		}
 		r.Recorder.Eventf(cluster, eventType, eventReason,
 			"Keeping TopoServer %s: waiting for %s", ts.Name, w.reason)
+		if w.manualCutover {
+			return ctrl.Result{}, nil
+		}
 		return ctrl.Result{RequeueAfter: globalTopoRetireRequeue}, nil
 	}
 
@@ -271,9 +277,10 @@ func (r *MultigresClusterReconciler) managedGlobalTopoServer(
 // requeues, so events aggregate; detail changes (pod names, errors) and goes
 // to the log. blocked marks a wait that needs a person rather than time.
 type retireWait struct {
-	reason  string
-	detail  string
-	blocked bool
+	reason        string
+	detail        string
+	blocked       bool
+	manualCutover bool
 }
 
 // moveIncomplete names what the move to an external global topology is still
@@ -301,6 +308,14 @@ func (r *MultigresClusterReconciler) moveIncomplete(
 	res *resolver.Resolver,
 	ts *multigresv1alpha1.TopoServer,
 ) (*retireWait, error) {
+	if held, err := r.hasManualTopologyCutover(ctx, cluster, res); err != nil {
+		return nil, err
+	} else if held {
+		return &retireWait{
+			reason:  "a supervised Shard topology cutover or rollback",
+			blocked: true, manualCutover: true,
+		}, nil
+	}
 	if meta.IsStatusConditionFalse(cluster.Status.Conditions, conditionTopologyReady) {
 		return &retireWait{reason: "the external topology to report ready"}, nil
 	}
@@ -347,6 +362,90 @@ func (r *MultigresClusterReconciler) moveIncomplete(
 		return nil, err
 	}
 	return r.externalIsAnotherEtcd(ctx, cluster, ts, external)
+}
+
+// hasManualTopologyCutover uses the Shard's reported hold, not general
+// unhealthy status. Only a current hold for this destination and owner chain
+// can suppress the retirement timer.
+func (r *MultigresClusterReconciler) hasManualTopologyCutover(
+	ctx context.Context, cluster *multigresv1alpha1.MultigresCluster, res *resolver.Resolver,
+) (bool, error) {
+	shards := &multigresv1alpha1.ShardList{}
+	if err := r.List(ctx, shards, client.InNamespace(cluster.Namespace), client.MatchingLabels{
+		metadata.LabelMultigresCluster: cluster.Name,
+	}); err != nil {
+		return false, fmt.Errorf("list Shards for topology cutover: %w", err)
+	}
+	var destination *multigresv1alpha1.GlobalTopoServerRef
+	for i := range shards.Items {
+		shard := &shards.Items[i]
+		if !activeTopologyCutover(shard) {
+			continue
+		}
+		if destination == nil {
+			ref, err := r.globalTopoRef(ctx, cluster, res)
+			if err != nil {
+				return false, err
+			}
+			destination = &ref
+		}
+		if ref := shard.Spec.GlobalTopoServer; ref.Address != destination.Address ||
+			ref.RootPath != destination.RootPath {
+			continue
+		}
+		owner := metav1.GetControllerOfNoCopy(shard)
+		if owner == nil || owner.Kind != "TableGroup" {
+			continue
+		}
+		tg := &multigresv1alpha1.TableGroup{}
+		if err := r.Get(
+			ctx,
+			client.ObjectKey{Namespace: shard.Namespace, Name: owner.Name},
+			tg,
+		); err != nil {
+			if errors.IsNotFound(err) {
+				continue
+			}
+			return false, fmt.Errorf("get TableGroup for topology cutover: %w", err)
+		}
+		if tg.UID == owner.UID && tg.DeletionTimestamp.IsZero() &&
+			metav1.IsControlledBy(tg, cluster) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func activeTopologyCutover(obj client.Object) bool {
+	shard, ok := obj.(*multigresv1alpha1.Shard)
+	if !ok || shard.Spec.Mode == multigresv1alpha1.ModeLite || !shard.DeletionTimestamp.IsZero() {
+		return false
+	}
+	c := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate")
+	return c != nil && c.Status == metav1.ConditionTrue &&
+		c.Reason == multigresv1alpha1.ReasonTopologyMigrationBlocked && c.ObservedGeneration == shard.Generation
+}
+
+// Only hold transitions need a direct Shard-to-Cluster wake. Other Shard
+// traffic still reaches the Cluster through the existing TableGroup watch.
+func topologyCutoverChanged() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return activeTopologyCutover(e.Object) },
+		DeleteFunc: func(e event.DeleteEvent) bool { return activeTopologyCutover(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return activeTopologyCutover(e.ObjectOld) != activeTopologyCutover(e.ObjectNew)
+		},
+	}
+}
+
+func enqueueTopologyCutover(_ context.Context, obj client.Object) []ctrl.Request {
+	cluster := obj.GetLabels()[metadata.LabelMultigresCluster]
+	if cluster == "" {
+		return nil
+	}
+	return []ctrl.Request{
+		{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: cluster}},
+	}
 }
 
 // externalIsAnotherEtcd returns nil when the external server is shown to be an

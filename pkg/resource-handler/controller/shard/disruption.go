@@ -36,14 +36,18 @@ func (r *ShardReconciler) listDisruptionPods(
 ) (*corev1.PodList, error) {
 	pods := &corev1.PodList{}
 	err := r.disruptionReader().List(ctx, pods, client.InNamespace(shard.Namespace),
-		client.MatchingLabels(map[string]string{
-			metadata.LabelMultigresCluster:    shard.Labels[metadata.LabelMultigresCluster],
-			metadata.LabelMultigresDatabase:   string(shard.Spec.DatabaseName),
-			metadata.LabelMultigresTableGroup: string(shard.Spec.TableGroupName),
-			metadata.LabelMultigresShard:      string(shard.Spec.ShardName),
-			metadata.LabelAppComponent:        PoolComponentName,
-		}))
+		poolPodSelector(shard))
 	return pods, err
+}
+
+func poolPodSelector(shard *multigresv1alpha1.Shard) client.MatchingLabels {
+	return client.MatchingLabels{
+		metadata.LabelMultigresCluster:    shard.Labels[metadata.LabelMultigresCluster],
+		metadata.LabelMultigresDatabase:   string(shard.Spec.DatabaseName),
+		metadata.LabelMultigresTableGroup: string(shard.Spec.TableGroupName),
+		metadata.LabelMultigresShard:      string(shard.Spec.ShardName),
+		metadata.LabelAppComponent:        PoolComponentName,
+	}
 }
 
 // disruptionReader is the uncached reader disruption preflights use, so a

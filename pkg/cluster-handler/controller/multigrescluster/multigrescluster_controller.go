@@ -646,6 +646,8 @@ func (r *MultigresClusterReconciler) SetupWithManagerReconciler(
 		).
 		Owns(&multigresv1alpha1.Cell{}).
 		Owns(&multigresv1alpha1.TableGroup{}).
+		Watches(&multigresv1alpha1.Shard{}, handler.EnqueueRequestsFromMapFunc(enqueueTopologyCutover),
+			builder.WithPredicates(topologyCutoverChanged())).
 		Owns(&multigresv1alpha1.TopoServer{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).

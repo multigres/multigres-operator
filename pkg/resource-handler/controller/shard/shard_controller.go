@@ -19,12 +19,15 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 
+	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/data-handler/poolerclient"
@@ -82,6 +85,9 @@ type ShardReconciler struct {
 	// label, so we need APIReader to validate user-provided pgBackRest TLS Secrets
 	// and external postgres password Secrets.
 	APIReader client.Reader
+	// UnmanagedPoolPods is the metadata-only complement to the manager's
+	// filtered Pod cache. It is used only to wake label-matched Shards.
+	UnmanagedPoolPods []toolscache.SharedIndexInformer
 	// LitePodPriorityClassName applies only to single-pod Lite shards.
 	LitePodPriorityClassName string
 	PoolerClients            poolerclient.Resolver
@@ -172,6 +178,14 @@ func (r *ShardReconciler) Reconcile(
 		shard.Finalizers = append(shard.Finalizers, shardFinalizer)
 		if err := r.Patch(ctx, shard, patch); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to add shard finalizer: %w", err)
+		}
+	}
+
+	// Do not switch multiorch or start, advance, or complete a pool drain while
+	// a pooler may still be serving against a different topology.
+	if shard.Spec.Mode != multigresv1alpha1.ModeLite {
+		if blocked, err := r.holdTopologyMigration(ctx, shard); blocked || err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 
@@ -754,6 +768,10 @@ func (r *ShardReconciler) SetupWithManagerReconciler(
 	reconciler reconcile.Reconciler,
 	opts ...controller.Options,
 ) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &multigresv1alpha1.Shard{},
+		poolPodIdentityIndex, shardPoolPodIdentity); err != nil {
+		return fmt.Errorf("index Shards by pool pod identity: %w", err)
+	}
 	r.Client = ownership.SkipNoopApplies(r.Client)
 	controllerOpts := controller.Options{
 		MaxConcurrentReconciles: 20,
@@ -783,6 +801,20 @@ func (r *ShardReconciler) SetupWithManagerReconciler(
 			&storagev1.StorageClass{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueFromStorageClass),
 		)
+
+	// Both event sources use the same mapper and filter. A Pod-level gate
+	// suppresses updates to that Pod, not the wake when it stops blocking
+	// a different, enabled resource. The mapper checks the namespace gate.
+	identityHandler := handler.EnqueueRequestsFromMapFunc(r.enqueuePoolPodIdentity)
+	b.WatchesRawSource(source.Kind[client.Object](
+		mgr.GetCache(), &corev1.Pod{}, identityHandler, poolPodIdentityChanged(),
+	))
+	for _, informer := range r.UnmanagedPoolPods {
+		b.WatchesRawSource(&poolPodIdentitySource{Informer: source.Informer{
+			Informer: informer, Handler: identityHandler,
+			Predicates: []predicate.Predicate{poolPodIdentityChanged()},
+		}})
+	}
 
 	return r.Gate.Wire(b, mgr, func() client.ObjectList {
 		return &multigresv1alpha1.ShardList{}

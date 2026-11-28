@@ -21,6 +21,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// ReasonTopologyMigrationBlocked is the RollingUpdate reason for a Shard
+// awaiting a supervised topology cutover or rollback.
+const ReasonTopologyMigrationBlocked = "TopologyMigrationBlocked"
+
 // ============================================================================
 // RBAC Markers
 // ============================================================================

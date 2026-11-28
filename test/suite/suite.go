@@ -265,14 +265,22 @@ func register(ctx context.Context, mgr manager.Manager, s *ctrltest.Suite) error
 		return fmt.Errorf("setup toposerver: %w", err)
 	}
 
+	unmanagedPoolPods, err := cacheopts.NewUnmanagedPoolPodInformers(
+		mgr,
+		cacheopts.New(OperatorNamespace, ""),
+	)
+	if err != nil {
+		return err
+	}
 	shard := &shardcontroller.ShardReconciler{
 		// Pod lists through the cached client are subject to lag, as above.
-		Client:          hookedClient{s.Ops.For("shard", lag.wrap(base, &corev1.PodList{}))},
-		Scheme:          mgr.GetScheme(),
-		Recorder:        loggingRecorder{mgr.GetEventRecorderFor("shard-controller"), "shard"},
-		APIReader:       mgr.GetAPIReader(),
-		PoolerClients:   poolerclient.Static(faultingRPC{FakeClient: rpc, sim: poolers}),
-		CreateTopoStore: topo.ForShard,
+		Client:            hookedClient{s.Ops.For("shard", lag.wrap(base, &corev1.PodList{}))},
+		Scheme:            mgr.GetScheme(),
+		Recorder:          loggingRecorder{mgr.GetEventRecorderFor("shard-controller"), "shard"},
+		UnmanagedPoolPods: unmanagedPoolPods,
+		APIReader:         mgr.GetAPIReader(),
+		PoolerClients:     poolerclient.Static(faultingRPC{FakeClient: rpc, sim: poolers}),
+		CreateTopoStore:   topo.ForShard,
 		// A scenario that never lets a pooler register should not wait the
 		// production grace before its pod may be replaced.
 		UnregisteredPodGrace: 2 * time.Second,
