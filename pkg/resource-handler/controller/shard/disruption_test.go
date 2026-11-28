@@ -243,8 +243,8 @@ func TestScaleDownUnregisteredExtra(t *testing.T) {
 				false,
 				&shardRolloutTracker{},
 			)
-			if err != nil || !action {
-				t.Fatalf("next scale-down did not resume: action=%v err=%v", action, err)
+			if err != nil || action {
+				t.Fatalf("remaining primary must not drain: action=%v err=%v", action, err)
 			}
 		})
 	}
@@ -295,8 +295,8 @@ func TestScaleDownWaitsForOtherCellsExtraPodDrain(t *testing.T) {
 	}
 }
 
-func TestScaleDownReplicaFirstAndWaitsForCohortRecovery(t *testing.T) {
-	r, shard, groups, rpc, responses := fourToTwoFixture(t)
+func TestScaleDownOnlyRemovesReplica(t *testing.T) {
+	r, shard, groups, _, _ := fourToTwoFixture(t)
 	run := func(cell string) (bool, *shardRolloutTracker) {
 		t.Helper()
 		tracker := &shardRolloutTracker{}
@@ -330,21 +330,8 @@ func TestScaleDownReplicaFirstAndWaitsForCohortRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(groups["b"], removed.Name)
-	if action, tracker := run("a"); action || !tracker.waitingForRecovery {
-		t.Fatal("must requeue while deleted member remains in committed cohort")
-	}
-	// Multigres commits a smaller cohort; the remaining primary is active and
-	// both surviving replicas stream from it, with one member in each cell.
-	for _, response := range responses {
-		rule := response.ConsensusStatus.CurrentPosition.Position.Decision
-		rule.CohortMembers = slices.DeleteFunc(
-			rule.CohortMembers,
-			func(id *cm.ID) bool { return id.Name == removed.Name },
-		)
-		rpc.SetStatusResponse(topoclient.ComponentIDString(response.ConsensusStatus.Id), response)
-	}
-	if action, _ := run("a"); !action {
-		t.Fatal("scale-down did not resume after cohort recovery")
+	if action, _ := run("a"); action {
+		t.Fatal("remaining primary must not drain, even if it is the only extra")
 	}
 }
 
@@ -607,4 +594,70 @@ func observeHealthyDisruption(
 	r.PoolerClients = poolerclient.Static(rpc)
 	r.CreateTopoStore = func(*multigresv1alpha1.Shard) (topoclient.Store, error) { return store, nil }
 	return rpc, responses
+}
+
+func configureScaleDownFixture(
+	t *testing.T,
+	r *ShardReconciler,
+	shard *multigresv1alpha1.Shard,
+	poolName, cellName string,
+	replicas int32,
+	primary string,
+) {
+	t.Helper()
+	if shard.Spec.Pools == nil {
+		shard.Spec.Pools = make(map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec)
+	}
+	pool := shard.Spec.Pools[multigresv1alpha1.PoolName(poolName)]
+	pool.ReplicasPerCell = ptr.To(replicas)
+	shard.Spec.Pools[multigresv1alpha1.PoolName(poolName)] = pool
+	shard.Status.PodRoles = map[string]string{primary: "PRIMARY"}
+	observeHealthyDisruption(t, r, shard, poolName, cellName)
+	stored := &multigresv1alpha1.Shard{}
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(shard), stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.Spec = shard.Spec
+	if err := r.Update(t.Context(), stored); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A cleanup fixture that only exercises the PVC policy needs no running
+// database. Use a proven unscheduled target on an empty topology.
+func configureUnscheduledCleanup(
+	t *testing.T,
+	r *ShardReconciler,
+	shard *multigresv1alpha1.Shard,
+	pod *corev1.Pod,
+	pool string,
+	replicas int32,
+) {
+	t.Helper()
+	if shard.Spec.Pools == nil {
+		shard.Spec.Pools = make(map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec)
+	}
+	cell := pod.Labels[metadata.LabelMultigresCell]
+	shard.Spec.Pools[multigresv1alpha1.PoolName(pool)] = multigresv1alpha1.PoolSpec{
+		ReplicasPerCell: ptr.To(
+			replicas,
+		),
+		Cells: []multigresv1alpha1.CellName{multigresv1alpha1.CellName(cell)},
+	}
+	ctx := t.Context()
+	if err := r.Update(ctx, shard); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+		t.Fatal(err)
+	}
+	pod.Labels[metadata.LabelMultigresPool] = pool
+	if err := r.Update(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	pod.Status.Phase = corev1.PodPending
+	if err := r.Status().Update(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	r.CreateTopoStore = func(*multigresv1alpha1.Shard) (topoclient.Store, error) { return &disruptionTopo{}, nil }
 }

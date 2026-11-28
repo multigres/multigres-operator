@@ -22,11 +22,12 @@ const deadPoolerReason = "operator: no backing pod for pooler"
 // PoolerStatusResult holds the result of querying pooler roles from the topology.
 type PoolerStatusResult struct {
 	// Roles maps hostname to its operator-facing role
-	// (PRIMARY, REPLICA, QUARANTINED). Shutdown poolers are omitted. QUARANTINED
-	// poolers are surfaced for visibility but are not routed and do not drive the
-	// stand-in-replica path; they are replaced via quarantine remediation (see
-	// GetQuarantinedPods).
+	// (PRIMARY, REPLICA, QUARANTINED). PRIMARY takes precedence over
+	// lifecycle and conflicting records. GetQuarantinedPods reports the
+	// quarantine lifecycle independently. Shutdown records are omitted.
 	Roles map[string]string
+	// Quarantined records lifecycle evidence regardless of routing role.
+	Quarantined map[string]string
 	// QuerySuccess indicates whether all topology queries succeeded.
 	QuerySuccess bool
 }
@@ -43,6 +44,7 @@ func GetPoolerStatus(
 ) *PoolerStatusResult {
 	result := &PoolerStatusResult{
 		Roles:        make(map[string]string),
+		Quarantined:  make(map[string]string),
 		QuerySuccess: true,
 	}
 
@@ -52,26 +54,25 @@ func GetPoolerStatus(
 		poolers, err := store.GetMultipoolersByCell(ctx, cell, opt)
 		if err == nil {
 			for _, p := range poolers {
-				if isLifecycleShutdown(p.Multipooler) {
-					continue
-				}
-				// Quarantined poolers are unrecoverable (postgres cannot start).
-				// They are surfaced with a distinct QUARANTINED role so they are
-				// visible in Shard.Status.PodRoles, but they are not routed.
-				// The operator replaces them via quarantine remediation (delete pod
-				// + wipe data PVC + re-bootstrap from backup); GetQuarantinedPods
-				// carries the reason for that.
-				roleName := "REPLICA"
-				switch {
-				case isLifecycleQuarantined(p.Multipooler):
-					roleName = "QUARANTINED"
-				case IsPrimaryPooler(p.Multipooler):
-					roleName = "PRIMARY"
-				}
-				// Match the topology entry to an actual managed pod.
 				podName := matchPoolerToPod(p, managedPodNames)
 				if podName == "" {
-					continue // Orphaned entry; pruning handles cleanup.
+					continue
+				}
+				if IsQuarantinedPooler(p.Multipooler) {
+					result.Quarantined[podName] = p.GetLifecycleStatus().GetReason()
+				}
+				roleName := "REPLICA"
+				switch {
+				case isLifecycleShutdown(p.Multipooler):
+					continue
+				case IsPrimaryPooler(p.Multipooler):
+					roleName = "PRIMARY"
+				case IsQuarantinedPooler(p.Multipooler):
+					roleName = "QUARANTINED"
+				}
+				// Match the topology entry to an actual managed pod.
+				if result.Roles[podName] == "PRIMARY" {
+					continue // Never overwrite PRIMARY.
 				}
 				result.Roles[podName] = roleName
 			}
@@ -92,12 +93,10 @@ type QuarantinedPod struct {
 }
 
 // GetQuarantinedPods returns the managed pods whose backing pooler has
-// self-quarantined (LIFECYCLE_QUARANTINED) in topology — postgres is
-// unrecoverably failing to start, so the node needs replacement and data
-// remediation — each with the reason recorded on its lifecycle entry. Only pods
-// present in managedPodNames are returned; the result is sorted by pod name for
-// deterministic, one-at-a-time remediation. A cell whose topology is
-// temporarily unavailable is skipped rather than failing the whole call.
+// self-quarantined (LIFECYCLE_QUARANTINED) in topology, with the reason from
+// each lifecycle entry. Quarantine is independent of routing role. Only pods
+// present in managedPodNames are returned. Results are sorted by pod name. A
+// cell whose topology is temporarily unavailable is skipped.
 func GetQuarantinedPods(
 	ctx context.Context,
 	store topoclient.Store,
@@ -118,7 +117,7 @@ func GetQuarantinedPods(
 			)
 		}
 		for _, p := range poolers {
-			if !isLifecycleQuarantined(p.Multipooler) {
+			if !IsQuarantinedPooler(p.Multipooler) {
 				continue
 			}
 			if podName := matchPoolerToPod(p, managedPodNames); podName != "" {
@@ -170,7 +169,7 @@ func FindPrimaryPooler(
 		for _, p := range poolers {
 			if IsPrimaryPooler(p.Multipooler) &&
 				!isLifecycleShutdown(p.Multipooler) &&
-				!isLifecycleQuarantined(p.Multipooler) {
+				!IsQuarantinedPooler(p.Multipooler) {
 				return p.Multipooler, nil
 			}
 		}
@@ -345,9 +344,9 @@ func isLifecycleShutdown(mp *clustermetadatapb.Multipooler) bool {
 		mp.LifecycleStatus.Status == clustermetadatapb.PoolerLifecycleStatus_LIFECYCLE_SHUTDOWN
 }
 
-// isLifecycleQuarantined reports whether the pooler is retained for
+// IsQuarantinedPooler reports whether the pooler is retained for
 // investigation and must not count toward healthy shard capacity.
-func isLifecycleQuarantined(mp *clustermetadatapb.Multipooler) bool {
+func IsQuarantinedPooler(mp *clustermetadatapb.Multipooler) bool {
 	return mp != nil &&
 		mp.LifecycleStatus != nil &&
 		mp.LifecycleStatus.Status == clustermetadatapb.PoolerLifecycleStatus_LIFECYCLE_QUARANTINED

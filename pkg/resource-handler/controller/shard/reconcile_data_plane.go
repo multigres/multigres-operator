@@ -3,6 +3,8 @@ package shard
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/multigres/multigres/go/common/rpcclient"
@@ -139,6 +141,18 @@ func (r *ShardReconciler) reconcileDataPlane(
 		}
 	}
 
+	// Phase: Report quarantined poolers. Lifecycle is not a promotion fence.
+	{
+		_, childSpan := monitoring.StartChildSpan(ctx, "Shard.ReconcileQuarantineRemediation")
+		err := r.reconcileQuarantineRemediation(ctx, store, shard)
+		if err != nil {
+			monitoring.RecordSpanError(childSpan, err)
+			childSpan.End()
+			return ctrl.Result{}, err
+		}
+		childSpan.End()
+	}
+
 	// Requeue when the shard is Healthy but topology hasn't elected a primary
 	// yet. This closes a race where the reconciliation burst settles before
 	// multiorch writes the primary type to etcd.
@@ -157,28 +171,6 @@ func (r *ShardReconciler) reconcileDataPlane(
 		_, childSpan := monitoring.StartChildSpan(ctx, "Shard.ReconcilePoolerPrune")
 		r.reconcilePoolerPrune(ctx, store, shard)
 		childSpan.End()
-	}
-
-	// Phase: Remediate quarantined (unrecoverable) poolers by replacing the pod
-	// and wiping its data PVC so it re-bootstraps from backup. Runs before the
-	// drain state machine: a quarantined node is already down, so replacing it is
-	// the priority disruptive action this cycle.
-	{
-		_, childSpan := monitoring.StartChildSpan(ctx, "Shard.ReconcileQuarantineRemediation")
-		acted, err := r.reconcileQuarantineRemediation(ctx, store, shard)
-		if err != nil {
-			monitoring.RecordSpanError(childSpan, err)
-			childSpan.End()
-			return ctrl.Result{}, err
-		}
-		childSpan.End()
-		if acted {
-			return withDataPlaneRequeue(
-				ctrl.Result{RequeueAfter: quarantineRemediationRequeue},
-				postureRetryAfter,
-				poolerClientUnavailable,
-			), nil
-		}
 	}
 
 	// Phase: Execute drain state machine for pods with drain annotations
@@ -318,6 +310,9 @@ func (r *ShardReconciler) reconcilePodRoles(
 	rolesChanged := false
 
 	for podName, role := range poolerStatus.Roles {
+		if !poolerStatus.QuerySuccess && shard.Status.PodRoles[podName] == "PRIMARY" {
+			continue
+		}
 		if shard.Status.PodRoles[podName] != role {
 			shard.Status.PodRoles[podName] = role
 			rolesChanged = true
@@ -332,6 +327,21 @@ func (r *ShardReconciler) reconcilePodRoles(
 				rolesChanged = true
 			}
 		}
+	}
+
+	quarantined := make(map[string]bool)
+	if !poolerStatus.QuerySuccess {
+		for _, name := range shard.Status.QuarantinedPods {
+			quarantined[name] = true
+		}
+	}
+	for name := range poolerStatus.Quarantined {
+		quarantined[name] = true
+	}
+	names := slices.Sorted(maps.Keys(quarantined))
+	if !slices.Equal(names, shard.Status.QuarantinedPods) {
+		shard.Status.QuarantinedPods = names
+		rolesChanged = true
 	}
 
 	if rolesChanged {
@@ -500,7 +510,8 @@ func (r *ShardReconciler) reconcilePosture(
 	// observation is accepted into status: this never fires while
 	// `unsettled && strikes < postureStrikeThreshold`, so it cannot preempt or
 	// shorten that window, only pick up once it ends.
-	notConverged := unsettled || anyPodNotReady(result.Readiness)
+	notConverged := unsettled ||
+		anyPodNotReadyExcept(result.Readiness, shard.Status.QuarantinedPods)
 	elapsed := r.recordNotConverged(shard, notConverged)
 
 	if unsettled && strikes < postureStrikeThreshold {
@@ -524,9 +535,9 @@ func (r *ShardReconciler) reconcilePosture(
 // postures against topology roles and does not require a primary to exist. A
 // shard mid-bootstrap with every pooler registered but no primary elected
 // settles there, looking "consistent" while nothing is actually ready.
-func anyPodNotReady(readiness map[string]posture.Readiness) bool {
-	for _, r := range readiness {
-		if !r.Ready {
+func anyPodNotReadyExcept(readiness map[string]posture.Readiness, manualWait []string) bool {
+	for name, r := range readiness {
+		if !r.Ready && !slices.Contains(manualWait, name) {
 			return true
 		}
 	}
@@ -743,6 +754,15 @@ func (r *ShardReconciler) reconcileDrainState(
 				"Cancelled stale drain on pod %s (now within desired state)", pod.Name)
 			continue
 		}
+
+		if state == metadata.DrainStateReadyForDeletion {
+			continue // The cleanup path rechecks quarantine before deleting.
+		}
+		fresh, allowed := r.quarantineClearTarget(ctx, store, shard, pod)
+		if !allowed {
+			continue
+		}
+		pod = fresh
 
 		shouldRequeue, derr := drain.ExecuteDrainStateMachine(
 			ctx, r.Client, r.Recorder, shard, pod,

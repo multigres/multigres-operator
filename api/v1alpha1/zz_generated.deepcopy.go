@@ -1958,6 +1958,11 @@ func (in *ShardStatus) DeepCopyInto(out *ShardStatus) {
 			(*out)[key] = val
 		}
 	}
+	if in.QuarantinedPods != nil {
+		in, out := &in.QuarantinedPods, &out.QuarantinedPods
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.PodPostures != nil {
 		in, out := &in.PodPostures, &out.PodPostures
 		*out = make(map[string]string, len(*in))

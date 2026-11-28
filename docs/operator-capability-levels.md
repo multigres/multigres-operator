@@ -413,9 +413,15 @@ The operator continuously reconciles desired state and recovers from failures:
   entries are missing
 - **PodRoles refresh**: Continuously updated from topology server to reflect
   actual database roles
-- **QUARANTINED pod handling**: Detects QUARANTINED role from etcd (a pooler
-  whose postgres cannot start) and remediates in place — deletes the pod, wipes
-  its data PVC, and re-bootstraps from backup at the same index
+- **Quarantined pooler handling**: Reports a pooler with a quarantined lifecycle
+  without deleting its pod or data PVC. The routing role remains `PRIMARY`
+  if advertised, even when that pooler is quarantined. Check
+  `status.quarantinedPods` and the `QuarantineRemediationBlocked` warning for
+  affected pods. A quarantined replica requires supervised recovery; neither
+  its pod nor its data PVC is replaced automatically, even with a healthy backup.
+  Confirm failover and protect the data before performing any manual repair.
+  Kubernetes changes to the affected pod or Shard trigger re-observation. After
+  a topology-only repair, annotate the Shard to request a new observation.
 - **Scale-down safety**: Blocks scale-down when pool is already degraded
 
 ### Auto-healing (upstream Multigres)

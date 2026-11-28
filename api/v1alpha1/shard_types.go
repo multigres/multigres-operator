@@ -381,6 +381,11 @@ type ShardStatus struct {
 	// +optional
 	PodRoles map[string]string `json:"podRoles,omitempty"`
 
+	// QuarantinedPods lists pod names with a quarantined lifecycle, independent of their routing roles.
+	// +optional
+	// +listType=set
+	QuarantinedPods []string `json:"quarantinedPods,omitempty"`
+
 	// PodPostures maps pod names to postgres states observed via Status RPC.
 	// +optional
 	PodPostures map[string]string `json:"podPostures,omitempty"`

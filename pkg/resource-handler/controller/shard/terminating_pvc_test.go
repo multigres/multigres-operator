@@ -511,6 +511,7 @@ func TestHandleScaleDownKeepsDrainedPodOnTerminatingPVC(t *testing.T) {
 			)
 			f.pod.Annotations[metadata.AnnotationDrainState] = metadata.DrainStateReadyForDeletion
 			require.NoError(t, f.client.Update(t.Context(), f.pod))
+			configureUnscheduledCleanup(t, f.reconciler, f.shard, f.pod, "main", 1)
 
 			_, inProgress, err := f.reconciler.handleScaleDown(
 				t.Context(), f.shard, "main", f.pool,
@@ -540,6 +541,7 @@ func TestHandleScaleDownKeepsDrainedPodOnTerminatingPVC(t *testing.T) {
 		f := newPoolFixture(t)
 		f.pod.Annotations[metadata.AnnotationDrainState] = metadata.DrainStateReadyForDeletion
 		require.NoError(t, f.client.Update(t.Context(), f.pod))
+		configureUnscheduledCleanup(t, f.reconciler, f.shard, f.pod, "main", 1)
 		_, _, err := f.reconciler.handleScaleDown(
 			t.Context(), f.shard, "main", f.pool,
 			map[string]*corev1.Pod{f.pod.Name: f.pod}, 1, 1, false,
@@ -610,9 +612,8 @@ func shardLabelsForTest(shard *multigresv1alpha1.Shard) map[string]string {
 	return labels
 }
 
-// A scaled-down pod halted short of deletion still has its own PVC released
-// by policy, so the PVC is not stranded once a person deletes the pod.
-func TestHandleScaleDownReleasesHaltedPodPVC(t *testing.T) {
+// Holding pod deletion must not let an unverified pod's PVC go to GC.
+func TestHandleScaleDownRetainsUnverifiedHaltedPodPVC(t *testing.T) {
 	f := newPoolFixture(t)
 	deleteHeld(t, f.client, f.backup)
 	f.pod.Annotations[metadata.AnnotationDrainState] = metadata.DrainStateReadyForDeletion
@@ -628,7 +629,7 @@ func TestHandleScaleDownReleasesHaltedPodPVC(t *testing.T) {
 	require.NoError(t, f.client.Get(t.Context(), client.ObjectKeyFromObject(f.pod), &corev1.Pod{}))
 	stored := &corev1.PersistentVolumeClaim{}
 	require.NoError(t, f.client.Get(t.Context(), client.ObjectKeyFromObject(f.data), stored))
-	require.True(t, pvcutil.HasOrphanLabel(stored), "the scaled-down PVC is marked orphan")
+	require.False(t, pvcutil.HasOrphanLabel(stored), "an unverified pod must retain its PVC")
 }
 
 // A cache that has not yet seen a deletion offers an orphan-labelled PVC for

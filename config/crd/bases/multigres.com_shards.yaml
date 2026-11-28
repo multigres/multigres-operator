@@ -3165,6 +3165,13 @@ spec:
                     format: date-time
                     type: string
                 type: object
+              quarantinedPods:
+                description: QuarantinedPods lists pod names with a quarantined lifecycle,
+                  independent of their routing roles.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               readyReplicas:
                 description: ReadyReplicas is the total number of ready pods across
                   all pools in this shard.

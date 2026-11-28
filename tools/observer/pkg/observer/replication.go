@@ -3,6 +3,8 @@ package observer
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,19 +29,18 @@ func (o *Observer) checkReplication(ctx context.Context) {
 	replData := make([]map[string]any, 0, len(shards.Items))
 	for i := range shards.Items {
 		shard := &shards.Items[i]
-		if shard.DeletionTimestamp != nil || shard.Status.PodRoles == nil {
+		if shard.DeletionTimestamp != nil ||
+			(shard.Status.PodRoles == nil && len(shard.Status.QuarantinedPods) == 0) {
 			continue
 		}
 		o.checkShardReplication(ctx, shard)
 
-		var primaryCount, replicaCount, quarantinedCount int
-		for _, role := range shard.Status.PodRoles {
-			switch role {
-			case "PRIMARY", "primary":
+		quarantined := quarantinedPoolerNames(shard)
+		var primaryCount, replicaCount int
+		for name, role := range shard.Status.PodRoles {
+			if role == "PRIMARY" || role == "primary" {
 				primaryCount++
-			case "QUARANTINED":
-				quarantinedCount++
-			default:
+			} else if !quarantined[name] {
 				replicaCount++
 			}
 		}
@@ -48,7 +49,8 @@ func (o *Observer) checkReplication(ctx context.Context) {
 			"namespace":        shard.Namespace,
 			"primaryCount":     primaryCount,
 			"replicaCount":     replicaCount,
-			"quarantinedCount": quarantinedCount,
+			"quarantinedCount": len(quarantined),
+			"quarantinedPods":  slices.Sorted(maps.Keys(quarantined)),
 			"podRoles":         shard.Status.PodRoles,
 		})
 	}
@@ -61,27 +63,33 @@ func (o *Observer) checkReplication(ctx context.Context) {
 	}
 }
 
+// quarantinedPoolerNames also accepts the legacy projection, so an observer
+// connected to an older controller still reports quarantined replicas.
+func quarantinedPoolerNames(shard *multigresv1alpha1.Shard) map[string]bool {
+	names := make(map[string]bool, len(shard.Status.QuarantinedPods))
+	for _, name := range shard.Status.QuarantinedPods {
+		names[name] = true
+	}
+	for name, role := range shard.Status.PodRoles {
+		if role == "QUARANTINED" {
+			names[name] = true
+		}
+	}
+	return names
+}
+
 func (o *Observer) checkShardReplication(ctx context.Context, shard *multigresv1alpha1.Shard) {
 	comp := fmt.Sprintf("shard/%s/%s", shard.Namespace, shard.Name)
 	shardLabelValue := shard.Labels[common.LabelMultigresShard]
 	password := o.fetchShardPassword(ctx, shard)
 
-	// Classify pods by role. QUARANTINED pods are kept out of the replica set:
-	// their postgres cannot start, so they neither stream from the primary nor
-	// count toward the expected replica connection count. Counting them as
-	// replicas would inflate expectedReplicas and produce false "primary has
-	// fewer standbys than expected" findings. They are surfaced separately and
-	// replaced by quarantine remediation (data PVC wipe + re-bootstrap).
-	var primaryPodNames []string
-	var replicaPodNames []string
-	var quarantinedPodNames []string
+	quarantined := quarantinedPoolerNames(shard)
+	quarantinedPodNames := slices.Sorted(maps.Keys(quarantined))
+	var primaryPodNames, replicaPodNames []string
 	for podName, role := range shard.Status.PodRoles {
-		switch role {
-		case "PRIMARY", "primary":
+		if role == "PRIMARY" || role == "primary" {
 			primaryPodNames = append(primaryPodNames, podName)
-		case "QUARANTINED":
-			quarantinedPodNames = append(quarantinedPodNames, podName)
-		default:
+		} else if !quarantined[podName] {
 			replicaPodNames = append(replicaPodNames, podName)
 		}
 	}
@@ -92,8 +100,8 @@ func (o *Observer) checkShardReplication(ctx context.Context, shard *multigresv1
 			Check:     "replication",
 			Component: comp,
 			Message: fmt.Sprintf(
-				"Shard has %d QUARANTINED pod(s) awaiting remediation (data PVC wipe + re-bootstrap): %v",
-				len(quarantinedPodNames), quarantinedPodNames,
+				"Quarantined pods need supervised recovery; the operator will not replace their pods or data PVCs: %v",
+				quarantinedPodNames,
 			),
 			Details: map[string]any{
 				"quarantinedPods": quarantinedPodNames,

@@ -103,7 +103,7 @@ func Evaluate(
 				rpcClient,
 				p.Multipooler,
 			)
-			if postures[podName] == "UNKNOWN" {
+			if postures[podName] == "UNKNOWN" && !topo.IsQuarantinedPooler(p.Multipooler) {
 				incomplete = true
 			}
 		}

@@ -208,10 +208,10 @@ The drain state machine coordinates pod removal within the shard controller. The
 
 When choosing which pod to remove during scale-down:
 
-1. **Strongly disfavor the primary (score penalty −1000).** The pod role is read from `shard.Status.PodRoles`, which the shard controller populates by reading etcd topology. The primary is never the *preferred* target, but it is **not hard-excluded**: if the primary is the only extra pod remaining (e.g. after all replicas have already been removed), it can still be selected to avoid deadlocking the scale-down. Rolling updates handle the primary separately via `handleRollingUpdates` (replicas first, primary last with switchover).
-2. **Prefer non-ready pods.** Pods that are already failing are better candidates.
-3. **Among ready non-primary pods, select the highest index.** This makes order deterministic and predictable.
-4. **If no suitable pod is found, defer.** Requeue and try again.
+1. **Exclude the primary and quarantined pods.** If a primary is the only extra pod, the Shard reports that leadership must be transferred to a retained pod before it can finish scale-down. If the handoff changes only topology, annotate the Shard to trigger a fresh observation. Quarantined pods require supervised recovery, even with a healthy backup.
+2. **Prefer non-ready pods among eligible candidates.** The controller refreshes the quarantine lifecycle before removing a candidate.
+3. **Among equally eligible pods, select the highest index.** This makes the order deterministic.
+4. **If no safe candidate is found, retain the pods and claims.**
 
 ### Safety Guarantees
 
@@ -408,7 +408,7 @@ Metrics are emitted per pool via `monitoring.SetShardPoolReplicas()`. A `PoolEmp
 | **Etcd topology cleanup** | `UnregisterMultiPooler` called during drain flow; stale entries removed on pod termination |
 | **Topology registration & pruning** | Cell and database registration centralized in MultigresCluster controller; stale entries pruned when `topologyPruning.enabled` (default) |
 | **Backup health reporting** | Shard controller calls `GetBackups` RPC, sets `BackupHealthy` condition and `LastBackupTime` status |
-| **QUARANTINED pod handling** | QUARANTINED pods (postgres cannot start) are remediated in place: the operator deletes the pod, wipes its data PVC, and re-bootstraps from backup at the same index |
+| **QUARANTINED pod handling** | A quarantine lifecycle observation emits a warning. The operator retains the pod and data PVC because quarantine does not fence promotion. |
 | **Shard-wide drain serialization** | Planned drains check all persisted drain/termination state across reconciles and wait for data-plane recovery before the next removal |
 | **Two-cell maintenance surge** | Creates and verifies temporary same-cell capacity before disrupting the final ready member of a two-cell cross-cell shard |
 | **Scale-down health gate** | Drains deferred when either the current pool or another shard pool/cell has non-ready pods |
@@ -561,7 +561,7 @@ Through the shard controller:
 | Scale-up (new replicas) | Create PVC + Pod, multigres handles the rest |
 | Scale-down | Drain state machine with standby removal + etcd unregistration |
 | Rolling update | Spec-hash detection, ordered recreation |
-| QUARANTINED pod handling | Detects QUARANTINED role from etcd, remediates in place (delete pod + wipe data PVC + re-bootstrap from backup) |
+| QUARANTINED pod handling | Observes the quarantine lifecycle independently of routing role and reports it without deleting the pod or data PVC. |
 | Backup health reporting | Calls `GetBackups` RPC, sets `BackupHealthy` condition |
 | PVC lifecycle | Direct creation/deletion per policy |
 | Certificate provisioning | `pkg/cert` for pgBackRest TLS |

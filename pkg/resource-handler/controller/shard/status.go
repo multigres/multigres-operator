@@ -180,6 +180,7 @@ func (r *ShardReconciler) patchStatus(
 			Cells:              shard.Status.Cells,
 			Conditions:         patchConditions,
 			PodRoles:           shard.Status.PodRoles,
+			QuarantinedPods:    shard.Status.QuarantinedPods,
 			PodPostures:        shard.Status.PodPostures,
 			PostgresConfig:     shard.Status.PostgresConfig,
 		},

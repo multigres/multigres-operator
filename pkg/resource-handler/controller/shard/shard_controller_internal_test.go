@@ -1114,7 +1114,19 @@ func TestHandleScaleDown_ConcurrentDrainPrevention(t *testing.T) {
 			}
 
 			if testName == "no drain in progress allows extra pod drain" {
-				observeHealthyDisruption(t, reconciler, shard, poolName, cellName)
+				configureScaleDownFixture(
+					t,
+					reconciler,
+					shard,
+					poolName,
+					cellName,
+					tc.replicas,
+					podName0,
+				)
+			}
+
+			if testName == "ready-for-deletion pod is cleaned up even when other drain in progress" {
+				configureUnscheduledCleanup(t, reconciler, shard, tc.pods[1], poolName, tc.replicas)
 			}
 
 			existingPods := make(map[string]*corev1.Pod, len(tc.pods))
@@ -1429,6 +1441,10 @@ func TestCleanupDrainedPod_PVCDeletion(t *testing.T) {
 
 			poolSpec := multigresv1alpha1.PoolSpec{
 				PVCDeletionPolicy: tc.policy,
+			}
+
+			if tc.wantOrphan {
+				configureUnscheduledCleanup(t, reconciler, shard, pod, poolName, replicas)
 			}
 
 			err := reconciler.cleanupDrainedPod(
@@ -3740,6 +3756,8 @@ func TestCleanupDrainedPod_ErrorPaths(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard, pod, pvc).Build()
 		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
 
+		configureUnscheduledCleanup(t, r, shard, pod, poolName, 3)
+
 		// nil PVCDeletionPolicy defaults to Delete -> orphans the PVC.
 		err := r.cleanupDrainedPod(
 			context.Background(),
@@ -3901,7 +3919,7 @@ func TestHandleScaleDown_ErrorPaths(t *testing.T) {
 			},
 		})
 		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
-		observeHealthyDisruption(t, r, shard, poolName, cellName)
+		configureScaleDownFixture(t, r, shard, poolName, cellName, 1, podName0)
 
 		existingPods := map[string]*corev1.Pod{podName0: pod0, podName1: pod1}
 		_, _, err := r.handleScaleDown(
@@ -3938,6 +3956,8 @@ func TestHandleScaleDown_ErrorPaths(t *testing.T) {
 			},
 		})
 		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+
+		configureUnscheduledCleanup(t, r, shard, pod0, poolName, 1)
 
 		existingPods := map[string]*corev1.Pod{podName0: pod0}
 		_, _, err := r.handleScaleDown(
@@ -4222,6 +4242,7 @@ func TestReconcilePoolPods_ErrorPropagation(t *testing.T) {
 			},
 		})
 		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		configureUnscheduledCleanup(t, r, shard, extraPod, poolName, 1)
 		err := r.reconcilePoolPods(
 			t.Context(),
 			shard,
@@ -6212,6 +6233,7 @@ func TestReconcilePoolPods_AdditionalErrorPaths(t *testing.T) {
 		})
 
 		r := &ShardReconciler{Client: fails, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		configureUnscheduledCleanup(t, r, shard, pod, "main", 1)
 		err := r.cleanupDrainedPod(context.Background(), shard, pod, "main", poolSpec, 1)
 		if err == nil || !strings.Contains(err.Error(), "failed to mark PVC") {
 			t.Fatalf("expected PVC orphan-patch error, got %v", err)

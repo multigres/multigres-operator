@@ -767,6 +767,55 @@ func TestGetPoolerStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("an overlapping quarantine record cannot overwrite primary", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		_, factory := memorytopo.NewServerAndFactory(ctx, "cell1", "cell2")
+		store := topoclient.NewWithFactory(
+			factory,
+			"",
+			[]string{""},
+			topoclient.NewDefaultTopoConfig(),
+		)
+		t.Cleanup(func() { _ = store.Close() })
+		shard := &multigresv1alpha1.Shard{Spec: multigresv1alpha1.ShardSpec{
+			DatabaseName: "db", TableGroupName: "tg", ShardName: "0",
+			Pools: map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec{
+				"pool1": {Cells: []multigresv1alpha1.CellName{"cell1", "cell2"}},
+			},
+		}}
+		ref := &clustermetadata.ShardRef{Database: "db", TableGroup: "tg", Shard: "0"}
+		for _, p := range []*clustermetadata.Multipooler{
+			{
+				Id:           &clustermetadata.ID{Cell: "cell1", Name: "pod"},
+				Hostname:     "pod",
+				ShardRef:     ref,
+				RoutingState: routingState(clustermetadata.RoutingRole_ROUTING_ROLE_PRIMARY),
+			},
+			{
+				Id:           &clustermetadata.ID{Cell: "cell2", Name: "other-id"},
+				Hostname:     "pod.svc.cluster.local",
+				ShardRef:     ref,
+				RoutingState: routingState(clustermetadata.RoutingRole_ROUTING_ROLE_REPLICA),
+				LifecycleStatus: &clustermetadata.PoolerLifecycle{
+					Status: clustermetadata.PoolerLifecycleStatus_LIFECYCLE_QUARANTINED,
+				},
+			},
+		} {
+			if err := store.RegisterMultipooler(ctx, p, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result := topo.GetPoolerStatus(ctx, store, shard, []string{"pod"})
+		if !result.QuerySuccess || result.Roles["pod"] != "PRIMARY" {
+			t.Fatalf("expected PRIMARY despite the quarantine record, got %+v", result)
+		}
+		quarantined, err := topo.GetQuarantinedPods(ctx, store, shard, []string{"pod"})
+		if err != nil || len(quarantined) != 1 || quarantined[0].PodName != "pod" {
+			t.Fatalf("expected quarantine reported independently, got %v, %v", quarantined, err)
+		}
+	})
+
 	t.Run("skips shut-down poolers even if a pod name matches", func(t *testing.T) {
 		t.Parallel()
 		_, factory := memorytopo.NewServerAndFactory(t.Context(), "cell1")

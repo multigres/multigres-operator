@@ -533,7 +533,13 @@ func (r *ShardReconciler) Reconcile(
 	result, err = r.reconcileDataPlane(dataPlaneCtx, shard, renderedCfg)
 	if err == nil && !shard.Status.PoolsReady &&
 		(result.RequeueAfter == 0 || result.RequeueAfter > stuckPodsRefreshInterval) {
-		result.RequeueAfter = stuckPodsRefreshInterval
+		manualWait, checkErr := r.quarantineOnlyPoolWait(dataPlaneCtx, shard)
+		if checkErr != nil {
+			return ctrl.Result{}, checkErr
+		}
+		if !manualWait {
+			result.RequeueAfter = stuckPodsRefreshInterval
+		}
 	}
 	if err != nil || result.RequeueAfter > 0 {
 		return result, err
