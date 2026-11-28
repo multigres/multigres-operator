@@ -34,7 +34,7 @@ func resolvePodRole(shard *multigresv1alpha1.Shard, podName string) string {
 // clearDrainAnnotations removes all drain annotations from a pod via merge patch,
 // cancelling a drain that is no longer needed (e.g. scale-down reversed).
 func clearDrainAnnotations(ctx context.Context, k8sClient client.Client, pod *corev1.Pod) error {
-	patch := client.MergeFrom(pod.DeepCopy())
+	patch := client.MergeFromWithOptions(pod.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	delete(pod.Annotations, metadata.AnnotationDrainState)
 	delete(pod.Annotations, metadata.AnnotationDrainRequestedAt)
 	if err := k8sClient.Patch(ctx, pod, patch); err != nil {
@@ -45,7 +45,22 @@ func clearDrainAnnotations(ctx context.Context, k8sClient client.Client, pod *co
 
 // initiateDrain sets the drain-requested annotation on a pod via merge patch.
 func (r *ShardReconciler) initiateDrain(ctx context.Context, pod *corev1.Pod) error {
-	patch := client.MergeFrom(pod.DeepCopy())
+	return r.patchDrainRequest(ctx, pod, client.MergeFrom(pod.DeepCopy()))
+}
+
+func (r *ShardReconciler) initiateValidatedDrain(ctx context.Context, pod *corev1.Pod) error {
+	return r.patchDrainRequest(
+		ctx,
+		pod,
+		client.MergeFromWithOptions(pod.DeepCopy(), client.MergeFromWithOptimisticLock{}),
+	)
+}
+
+func (r *ShardReconciler) patchDrainRequest(
+	ctx context.Context,
+	pod *corev1.Pod,
+	patch client.Patch,
+) error {
 	if pod.Annotations == nil {
 		pod.Annotations = make(map[string]string)
 	}

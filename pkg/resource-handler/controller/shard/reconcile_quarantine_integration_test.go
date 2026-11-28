@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
@@ -264,9 +264,18 @@ func TestQuarantineScaleDownThroughReconcile(t *testing.T) {
 	setReady(leader, corev1.ConditionTrue)
 	setReady(target, corev1.ConditionFalse)
 	quarantine = true
+	posture(target, md.PostgresStatus_POSTGRES_STATUS_PRIMARY, true)
+	pass()
+	pass()
+	condition := meta.FindStatusCondition(shard.Status.Conditions, "PostureConsistent")
+	require.NotNil(t, condition)
+	require.Equal(t, "MultiplePrimaries", condition.Reason)
 	posture(target, md.PostgresStatus_POSTGRES_STATUS_UNKNOWN, false)
 	// The only unready desired slot is quarantined. Neither readiness timer may poll.
 	require.Equal(t, ctrl.Result{}, pass())
+	condition = meta.FindStatusCondition(shard.Status.Conditions, "PostureConsistent")
+	require.NotNil(t, condition)
+	require.Equal(t, "MultiplePrimaries", condition.Reason)
 	require.Equal(t, []string{target.Name}, shard.Status.QuarantinedPods)
 	// A separate readiness failure still needs the normal re-observation.
 	setReady(leader, corev1.ConditionFalse)
@@ -308,43 +317,26 @@ func TestQuarantineScaleDownThroughReconcile(t *testing.T) {
 	} {
 		p.Annotations[metadata.AnnotationDrainState] = state
 		require.NoError(t, c.Update(ctx, p))
+		if state == metadata.DrainStateReadyForDeletion {
+			claim := &corev1.PersistentVolumeClaim{}
+			require.NoError(t, c.Get(ctx, pvcKey, claim))
+			claim.Labels[metadata.LabelOrphan] = time.Now().
+				UTC().
+				Format(metadata.OrphanTimestampFormat)
+			require.NoError(t, c.Update(ctx, claim))
+		}
 		pass()
 		p = verify(state)
 		require.Equal(t, "PRIMARY", shard.Status.PodRoles[target.Name])
 		require.Contains(t, shard.Status.QuarantinedPods, target.Name)
 	}
 
-	// Positive control: once supervised recovery publishes a settled standby,
-	// normal shrink must drain and remove the actual controller-built replica.
-	// The surviving primary already has a committed cohort that omits the extra.
+	// Clearing lifecycle alone does not release the already observed Pod UID.
 	quarantine = false
-	role = clustermetadata.RoutingRole_ROUTING_ROLE_REPLICA
-	decision.CohortMembers = []*clustermetadata.ID{leader}
-	posture(leader, md.PostgresStatus_POSTGRES_STATUS_PRIMARY, true)
-	posture(target, md.PostgresStatus_POSTGRES_STATUS_STANDBY, true)
-	delete(p.Annotations, metadata.AnnotationDrainState)
-	require.NoError(t, c.Update(ctx, p))
-	setReady(target, corev1.ConditionTrue)
-	pass() // Publish the complete demotion before trying another drain.
-	require.Equal(t, "REPLICA", shard.Status.PodRoles[target.Name])
-	require.Empty(t, shard.Status.QuarantinedPods)
-	for _, state := range []string{metadata.DrainStateDraining, metadata.DrainStateAcknowledged, metadata.DrainStateReadyForDeletion} {
-		pass()
-		verify(state)
-	}
+	role = clustermetadata.RoutingRole_ROUTING_ROLE_PRIMARY
 	pass()
-	err := c.Get(ctx, podKey(target), &corev1.Pod{})
-	require.True(
-		t,
-		apierrors.IsNotFound(err),
-		"verified extra replica should be removed, got %v",
-		err,
-	)
-	require.NoError(t, c.Get(ctx, pvcKey, &originalPVC))
-	require.NotEmpty(
-		t,
-		originalPVC.Labels[metadata.LabelOrphan],
-		"the PVC follows WhenScaled=Delete",
-	)
-	require.NoError(t, c.Get(ctx, podKey(leader), &corev1.Pod{}))
+	require.Empty(t, shard.Status.QuarantinedPods)
+	require.Equal(t, string(originalPod.UID), shard.Status.QuarantineHeldPods[target.Name])
+	pass()
+	verify(metadata.DrainStateReadyForDeletion)
 }

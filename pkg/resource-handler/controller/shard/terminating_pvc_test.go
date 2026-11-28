@@ -558,6 +558,7 @@ func TestCreateMissingResourcesKeepsTerminalPodOnTerminatingPVC(t *testing.T) {
 	for _, terminating := range []bool{true, false} {
 		t.Run(fmt.Sprintf("terminating=%v", terminating), func(t *testing.T) {
 			f := newPoolFixture(t)
+			f.reconciler.CreateTopoStore = emptyQuarantineTestStore
 			if terminating {
 				deleteHeld(t, f.client, f.backup)
 			}
@@ -624,7 +625,7 @@ func TestHandleScaleDownRetainsUnverifiedHaltedPodPVC(t *testing.T) {
 		t.Context(), f.shard, "main", f.pool,
 		map[string]*corev1.Pod{f.pod.Name: f.pod}, 0, 0, false,
 	)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "open configured topology for quarantine clearance")
 	require.True(t, inProgress)
 	require.NoError(t, f.client.Get(t.Context(), client.ObjectKeyFromObject(f.pod), &corev1.Pod{}))
 	stored := &corev1.PersistentVolumeClaim{}

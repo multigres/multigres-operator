@@ -266,6 +266,9 @@ var Fields = []Field{
 	{Kind: kindShard, Path: ".status.podPostures", Manager: ManagerShard, Class: Observation},
 	// Lifecycle evidence prevents automated removal independently of routing role.
 	{Kind: kindShard, Path: ".status.quarantinedPods", Manager: ManagerShard, Class: Gate},
+	{Kind: kindShard, Path: ".status.quarantineHeldPods", Manager: ManagerShard, Class: Gate},
+	{Kind: kindShard, Path: ".status.currentTopology", Manager: ManagerShard, Class: Gate},
+	{Kind: kindShard, Path: ".status.previousTopology", Manager: ManagerShard, Class: Gate},
 	{Kind: kindShard, Path: ".status.readyReplicas", Manager: ManagerShard, Class: Observation},
 
 	// Pod

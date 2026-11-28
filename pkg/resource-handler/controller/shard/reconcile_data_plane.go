@@ -2,9 +2,8 @@ package shard
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"time"
 
 	"github.com/multigres/multigres/go/common/rpcclient"
@@ -23,7 +22,6 @@ import (
 	"github.com/multigres/multigres-operator/pkg/data-handler/posture"
 	"github.com/multigres/multigres-operator/pkg/data-handler/topo"
 	"github.com/multigres/multigres-operator/pkg/monitoring"
-	"github.com/multigres/multigres-operator/pkg/ownership"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 	"github.com/multigres/multigres-operator/pkg/util/status"
 )
@@ -51,10 +49,15 @@ func (r *ShardReconciler) reconcileDataPlane(
 	defer func() { _ = store.Close() }()
 
 	// Phase: Update PodRoles from topology
+	var quarantined []topo.QuarantinedPod
 	{
 		_, childSpan := monitoring.StartChildSpan(ctx, "Shard.ReconcilePodRoles")
-		r.reconcilePodRoles(ctx, store, shard)
+		quarantined = r.reconcilePodRoles(ctx, store, shard)
 		childSpan.End()
+	}
+
+	if err := r.recordTopology(ctx, shard); err != nil {
+		logger.Error(err, "Unable to record configured topology identity")
 	}
 
 	// Resolve the pooler RPC client once for every RPC phase. A
@@ -144,7 +147,7 @@ func (r *ShardReconciler) reconcileDataPlane(
 	// Phase: Report quarantined poolers. Lifecycle is not a promotion fence.
 	{
 		_, childSpan := monitoring.StartChildSpan(ctx, "Shard.ReconcileQuarantineRemediation")
-		err := r.reconcileQuarantineRemediation(ctx, store, shard)
+		err := r.reconcileQuarantineRemediation(shard, quarantined)
 		if err != nil {
 			monitoring.RecordSpanError(childSpan, err)
 			childSpan.End()
@@ -266,96 +269,6 @@ func (r *ShardReconciler) reconcileDataPlane(
 	), nil
 }
 
-// reconcilePodRoles queries the topology for pooler status and updates
-// shard.Status.PodRoles. Pod names are resolved by matching topology entries
-// to actual managed Kubernetes pods via PodMatchesPooler.
-func (r *ShardReconciler) reconcilePodRoles(
-	ctx context.Context,
-	store topoclient.Store,
-	shard *multigresv1alpha1.Shard,
-) {
-	logger := log.FromContext(ctx)
-
-	// List managed pool pods for this shard (same pattern as
-	// reconcilePoolerPrune). Scoped to pool pods: only they can ever match a
-	// topology pooler entry, and a shard's multiorch pod carries the same four
-	// identity labels but is never one.
-	lbls := map[string]string{
-		metadata.LabelMultigresCluster:    shard.Labels[metadata.LabelMultigresCluster],
-		metadata.LabelMultigresDatabase:   string(shard.Spec.DatabaseName),
-		metadata.LabelMultigresTableGroup: string(shard.Spec.TableGroupName),
-		metadata.LabelMultigresShard:      string(shard.Spec.ShardName),
-		metadata.LabelAppComponent:        PoolComponentName,
-	}
-	podList := &corev1.PodList{}
-	if err := r.List(ctx, podList,
-		client.InNamespace(shard.Namespace),
-		client.MatchingLabels(lbls),
-	); err != nil {
-		logger.Error(err, "Failed to list pods for role reconciliation")
-		return
-	}
-
-	podNames := make([]string, len(podList.Items))
-	for i := range podList.Items {
-		podNames[i] = podList.Items[i].Name
-	}
-
-	statusBase := shard.DeepCopy()
-	poolerStatus := topo.GetPoolerStatus(ctx, store, shard, podNames)
-
-	if shard.Status.PodRoles == nil {
-		shard.Status.PodRoles = make(map[string]string)
-	}
-	rolesChanged := false
-
-	for podName, role := range poolerStatus.Roles {
-		if !poolerStatus.QuerySuccess && shard.Status.PodRoles[podName] == "PRIMARY" {
-			continue
-		}
-		if shard.Status.PodRoles[podName] != role {
-			shard.Status.PodRoles[podName] = role
-			rolesChanged = true
-		}
-	}
-
-	// Prune entries for poolers that no longer exist in the topology.
-	if poolerStatus.QuerySuccess {
-		for podName := range shard.Status.PodRoles {
-			if _, exists := poolerStatus.Roles[podName]; !exists {
-				delete(shard.Status.PodRoles, podName)
-				rolesChanged = true
-			}
-		}
-	}
-
-	quarantined := make(map[string]bool)
-	if !poolerStatus.QuerySuccess {
-		for _, name := range shard.Status.QuarantinedPods {
-			quarantined[name] = true
-		}
-	}
-	for name := range poolerStatus.Quarantined {
-		quarantined[name] = true
-	}
-	names := slices.Sorted(maps.Keys(quarantined))
-	if !slices.Equal(names, shard.Status.QuarantinedPods) {
-		shard.Status.QuarantinedPods = names
-		rolesChanged = true
-	}
-
-	if rolesChanged {
-		if err := r.Status().Patch(
-			ctx,
-			shard,
-			client.MergeFrom(statusBase),
-			client.FieldOwner(ownership.ManagerShard),
-		); err != nil {
-			logger.Error(err, "Failed to update shard pod roles")
-		}
-	}
-}
-
 const (
 	postureStrikeThreshold       = 2
 	postureDebounceRequeueDelay  = 5 * time.Second
@@ -458,7 +371,7 @@ func (r *ShardReconciler) reconcilePosture(
 	// drop a shard out of Healthy any more than a single role mismatch is.
 	// Both inconsistent and merely-incomplete observations share the same
 	// strike counter and debounce window.
-	unsettled := inconsistent || result.Incomplete
+	unsettled := inconsistent || result.IncompleteOutsideQuarantine
 	strikes := r.recordPostureObservation(shard, unsettled)
 
 	prevFalse := status.IsConditionFalse(shard.Status.Conditions, posture.ConditionConsistent)
@@ -511,7 +424,11 @@ func (r *ShardReconciler) reconcilePosture(
 	// `unsettled && strikes < postureStrikeThreshold`, so it cannot preempt or
 	// shorten that window, only pick up once it ends.
 	notConverged := unsettled ||
-		anyPodNotReadyExcept(result.Readiness, shard.Status.QuarantinedPods)
+		anyPodNotReadyExcept(
+			result.Readiness,
+			shard.Status.QuarantinedPods,
+			shard.Status.QuarantineHeldPods,
+		)
 	elapsed := r.recordNotConverged(shard, notConverged)
 
 	if unsettled && strikes < postureStrikeThreshold {
@@ -535,9 +452,22 @@ func (r *ShardReconciler) reconcilePosture(
 // postures against topology roles and does not require a primary to exist. A
 // shard mid-bootstrap with every pooler registered but no primary elected
 // settles there, looking "consistent" while nothing is actually ready.
-func anyPodNotReadyExcept(readiness map[string]posture.Readiness, manualWait []string) bool {
+func anyPodNotReadyExcept(
+	readiness map[string]posture.Readiness,
+	manualWait []string,
+	held ...map[string]string,
+) bool {
+	names := make(map[string]bool, len(manualWait))
+	for _, name := range manualWait {
+		names[name] = true
+	}
+	for _, holds := range held {
+		for name := range holds {
+			names[name] = true
+		}
+	}
 	for name, r := range readiness {
-		if !r.Ready && !slices.Contains(manualWait, name) {
+		if !r.Ready && !names[name] {
 			return true
 		}
 	}
@@ -748,7 +678,7 @@ func (r *ShardReconciler) reconcileDrainState(
 			logger.Info("Cancelling stale drain: pod is within desired replicas and spec matches",
 				"pod", pod.Name, "state", state)
 			if err := clearDrainAnnotations(ctx, r.Client, pod); err != nil {
-				logger.Error(err, "Failed to clear drain annotations", "pod", pod.Name)
+				return false, err
 			}
 			r.Recorder.Eventf(shard, "Normal", "DrainCancelled",
 				"Cancelled stale drain on pod %s (now within desired state)", pod.Name)
@@ -758,9 +688,12 @@ func (r *ShardReconciler) reconcileDrainState(
 		if state == metadata.DrainStateReadyForDeletion {
 			continue // The cleanup path rechecks quarantine before deleting.
 		}
-		fresh, allowed := r.quarantineClearTarget(ctx, store, shard, pod)
-		if !allowed {
+		fresh, err := r.quarantineClearTarget(ctx, store, shard, pod)
+		if errors.Is(err, errQuarantineHold) {
 			continue
+		}
+		if err != nil {
+			return false, err
 		}
 		pod = fresh
 
@@ -768,7 +701,7 @@ func (r *ShardReconciler) reconcileDrainState(
 			ctx, r.Client, r.Recorder, shard, pod,
 		)
 		if derr != nil {
-			logger.Error(derr, "Failed to execute drain state machine", "pod", pod.Name)
+			return false, fmt.Errorf("advance drain for Pod %s: %w", pod.Name, derr)
 		}
 		if shouldRequeue {
 			requeue = true

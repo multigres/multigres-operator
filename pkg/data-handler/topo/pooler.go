@@ -54,6 +54,9 @@ func GetPoolerStatus(
 		poolers, err := store.GetMultipoolersByCell(ctx, cell, opt)
 		if err == nil {
 			for _, p := range poolers {
+				if isLifecycleShutdown(p.Multipooler) {
+					continue
+				}
 				podName := matchPoolerToPod(p, managedPodNames)
 				if podName == "" {
 					continue
@@ -63,16 +66,15 @@ func GetPoolerStatus(
 				}
 				roleName := "REPLICA"
 				switch {
-				case isLifecycleShutdown(p.Multipooler):
-					continue
 				case IsPrimaryPooler(p.Multipooler):
 					roleName = "PRIMARY"
 				case IsQuarantinedPooler(p.Multipooler):
 					roleName = "QUARANTINED"
 				}
 				// Match the topology entry to an actual managed pod.
-				if result.Roles[podName] == "PRIMARY" {
-					continue // Never overwrite PRIMARY.
+				if result.Roles[podName] == "PRIMARY" ||
+					(result.Roles[podName] == "QUARANTINED" && roleName != "PRIMARY") {
+					continue // Retain the strongest role evidence.
 				}
 				result.Roles[podName] = roleName
 			}

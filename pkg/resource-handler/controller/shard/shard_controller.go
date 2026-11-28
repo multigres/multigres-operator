@@ -86,6 +86,7 @@ type ShardReconciler struct {
 	LitePodPriorityClassName string
 	PoolerClients            poolerclient.Resolver
 	CreateTopoStore          func(*multigresv1alpha1.Shard) (topoclient.Store, error)
+	ReadTopologyStoreID      func(context.Context, string, multigresv1alpha1.GlobalTopoServerRef) (string, error)
 	// Clock overrides time.Now for recordNotConverged's elapsed-time math.
 	// Nil in production; tests inject it to drive the readiness backoff
 	// deterministically.

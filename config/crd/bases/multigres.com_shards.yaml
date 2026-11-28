@@ -3097,6 +3097,56 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              currentTopology:
+                description: CurrentTopology is the last operator-configured and verified
+                  topology.
+                properties:
+                  ref:
+                    description: |-
+                      GlobalTopoServerRef defines a reference to the global topo server.
+                      Used by Cell, TableGroup, and Shard.
+                    properties:
+                      address:
+                        description: Address is the DNS address of the topology server.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                      caSecret:
+                        description: |-
+                          CASecret is the name of the Secret holding the CA bundle that verifies
+                          the topology server's certificate. Empty when the topology connection
+                          carries no TLS material.
+                        maxLength: 253
+                        type: string
+                      clientCertSecret:
+                        description: |-
+                          ClientCertSecret is the name of the Secret holding the certificate and
+                          key this cluster presents to the topology server. Empty when the
+                          topology connection carries no TLS material.
+                        maxLength: 253
+                        type: string
+                      implementation:
+                        description: Implementation defines the client implementation
+                          (e.g. "etcd").
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      rootPath:
+                        description: RootPath is the etcd prefix for this cluster.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                    required:
+                    - address
+                    - implementation
+                    - rootPath
+                    type: object
+                  storeID:
+                    type: string
+                required:
+                - ref
+                - storeID
+                type: object
               lastBackupTime:
                 description: LastBackupTime is the timestamp of the most recent completed
                   backup.
@@ -3164,6 +3214,63 @@ spec:
                       onto every pool pod.
                     format: date-time
                     type: string
+                type: object
+              previousTopology:
+                description: PreviousTopology is the trusted configuration and identity
+                  before a cutover.
+                properties:
+                  ref:
+                    description: |-
+                      GlobalTopoServerRef defines a reference to the global topo server.
+                      Used by Cell, TableGroup, and Shard.
+                    properties:
+                      address:
+                        description: Address is the DNS address of the topology server.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                      caSecret:
+                        description: |-
+                          CASecret is the name of the Secret holding the CA bundle that verifies
+                          the topology server's certificate. Empty when the topology connection
+                          carries no TLS material.
+                        maxLength: 253
+                        type: string
+                      clientCertSecret:
+                        description: |-
+                          ClientCertSecret is the name of the Secret holding the certificate and
+                          key this cluster presents to the topology server. Empty when the
+                          topology connection carries no TLS material.
+                        maxLength: 253
+                        type: string
+                      implementation:
+                        description: Implementation defines the client implementation
+                          (e.g. "etcd").
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      rootPath:
+                        description: RootPath is the etcd prefix for this cluster.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                    required:
+                    - address
+                    - implementation
+                    - rootPath
+                    type: object
+                  storeID:
+                    type: string
+                required:
+                - ref
+                - storeID
+                type: object
+              quarantineHeldPods:
+                additionalProperties:
+                  type: string
+                description: |-
+                  QuarantineHeldPods maps a retained Pod name to its UID. Clearing lifecycle
+                  does not release that incarnation for automated deletion.
                 type: object
               quarantinedPods:
                 description: QuarantinedPods lists pod names with a quarantined lifecycle,

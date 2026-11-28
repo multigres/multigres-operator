@@ -191,7 +191,10 @@ func TestReconcileQuarantineRemediation(t *testing.T) {
 				quarantined = []int{1}
 			}
 			store := qrStoreWithQuarantinedReason(t, shard, tc.quarantineReason, quarantined...)
-			if err := r.reconcileQuarantineRemediation(t.Context(), store, shard); err != nil {
+			if err := r.reconcileQuarantineRemediation(
+				shard,
+				r.reconcilePodRoles(t.Context(), store, shard),
+			); err != nil {
 				t.Fatal(err)
 			}
 			if !exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(pod)) ||

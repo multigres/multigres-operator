@@ -298,7 +298,10 @@ func (r *ShardReconciler) createMissingResources(
 			continue
 		}
 
-		if quarantinedPod(shard, pod.Name) && pod.DeletionTimestamp.IsZero() {
+		if quarantineHeldPod(shard, pod) && pod.DeletionTimestamp.IsZero() {
+			if podNeedsUpdate(pod, shard, poolName, cellName, poolSpec, int(i), r.Scheme) {
+				driftedCount++
+			}
 			continue
 		}
 
@@ -321,6 +324,14 @@ func (r *ShardReconciler) createMissingResources(
 				continue
 			}
 			if !actionTaken {
+				fresh, err := r.quarantineClearTarget(ctx, nil, shard, pod)
+				if stderrors.Is(err, errQuarantineHold) {
+					continue
+				}
+				if err != nil {
+					return 0, false, err
+				}
+				pod = fresh
 				logger.Info(
 					"Deleting terminal pool pod for recreation",
 					"pod",
@@ -328,7 +339,12 @@ func (r *ShardReconciler) createMissingResources(
 					"phase",
 					pod.Status.Phase,
 				)
-				if delErr := r.Delete(ctx, pod); delErr != nil && !errors.IsNotFound(delErr) {
+				if delErr := r.Delete(
+					ctx,
+					pod,
+					client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion},
+				); delErr != nil &&
+					!errors.IsNotFound(delErr) {
 					return 0, false, fmt.Errorf(
 						"failed to delete terminal pod %s: %w",
 						pod.Name,
@@ -458,7 +474,7 @@ func isPoolHealthy(
 		if idx, ok := resolvePodIndex(pod.Name); !ok || idx >= int(effectiveReplicas) {
 			continue
 		}
-		if quarantinedPod(shard, pod.Name) {
+		if quarantineHeldPod(shard, pod) {
 			continue
 		}
 		if !pod.DeletionTimestamp.IsZero() {
@@ -591,17 +607,6 @@ func (r *ShardReconciler) handleScaleDown(
 
 		index, ok := resolvePodIndex(pod.Name)
 		extra := !ok || index >= int(effectiveReplicas)
-		if extra && !quarantinedPod(shard, pod.Name) &&
-			(shard.Status.PodRoles[pod.Name] == "PRIMARY" ||
-				shard.Status.PodPostures[pod.Name] == "PRIMARY") &&
-			pod.DeletionTimestamp.IsZero() {
-			disruptions.block(
-				fmt.Sprintf(
-					"Scale-down is waiting for primary handoff from extra pod %s. Transfer leadership to a retained pod before scale-down can finish.",
-					pod.Name,
-				),
-			)
-		}
 		if drainState == metadata.DrainStateReadyForDeletion {
 			readyForDeletion = append(readyForDeletion, pod)
 			continue
@@ -618,7 +623,7 @@ func (r *ShardReconciler) handleScaleDown(
 
 	// Process external deletions for extra pods to avoid deadlocks
 	for _, pod := range extraPods {
-		if !pod.DeletionTimestamp.IsZero() && !quarantinedPod(shard, pod.Name) &&
+		if !pod.DeletionTimestamp.IsZero() && !quarantineHeldPod(shard, pod) &&
 			pod.Annotations[metadata.AnnotationDrainState] == "" {
 			if !actionTaken && !disruptions.HasStarted() {
 				if err := r.handleExternalDeletion(ctx, shard, pod); err != nil {
@@ -633,15 +638,18 @@ func (r *ShardReconciler) handleScaleDown(
 	// Cleanup pods ready for deletion
 	for _, pod := range readyForDeletion {
 		inProgress = true
-		if quarantinedPod(shard, pod.Name) {
-			if err := r.retainScaleDownClaim(ctx, shard, pod); err != nil {
-				return actionTaken, inProgress, err
+		fresh, err := r.quarantineClearTarget(ctx, nil, shard, pod)
+		if stderrors.Is(err, errQuarantineHold) {
+			if retainErr := r.retainScaleDownClaim(ctx, shard, pod); retainErr != nil {
+				return actionTaken, inProgress, retainErr
 			}
 			continue
 		}
-		fresh, allowed := r.quarantineClearTarget(ctx, nil, shard, pod)
-		if !allowed {
-			continue
+		if err != nil {
+			return actionTaken, inProgress, stderrors.Join(
+				err,
+				r.retainScaleDownClaim(ctx, shard, pod),
+			)
 		}
 		pod = fresh
 		// A drain that started before a PVC it mounts began deleting stops
@@ -679,12 +687,15 @@ func (r *ShardReconciler) handleScaleDown(
 				err,
 			)
 		}
-		fresh, allowed = r.quarantineClearTarget(ctx, nil, shard, pod)
-		if !allowed {
-			if err := r.retainScaleDownClaim(ctx, shard, pod); err != nil {
-				return actionTaken, inProgress, err
+		fresh, err = r.quarantineClearTarget(ctx, nil, shard, pod)
+		if err != nil {
+			if retainErr := r.retainScaleDownClaim(ctx, shard, pod); retainErr != nil {
+				return actionTaken, inProgress, stderrors.Join(err, retainErr)
 			}
-			continue
+			if stderrors.Is(err, errQuarantineHold) {
+				continue
+			}
+			return actionTaken, inProgress, err
 		}
 		pod = fresh
 		if err := r.Delete(
@@ -693,10 +704,9 @@ func (r *ShardReconciler) handleScaleDown(
 			client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion},
 		); err != nil &&
 			!errors.IsNotFound(err) {
-			return actionTaken, inProgress, fmt.Errorf(
-				"failed to delete ready-for-deletion pod %s: %w",
-				pod.Name,
-				err,
+			return actionTaken, inProgress, stderrors.Join(
+				fmt.Errorf("failed to delete ready-for-deletion pod %s: %w", pod.Name, err),
+				r.retainScaleDownClaim(ctx, shard, pod),
 			)
 		}
 		actionTaken = true
@@ -775,11 +785,14 @@ func (r *ShardReconciler) handleScaleDown(
 			if !capacity {
 				return actionTaken, inProgress, nil
 			}
-			fresh, allowed := r.quarantineClearTarget(ctx, nil, shard, podToDrain)
-			if !allowed {
+			fresh, err := r.quarantineClearTarget(ctx, nil, shard, podToDrain)
+			if stderrors.Is(err, errQuarantineHold) {
 				return actionTaken, inProgress, nil
 			}
-			if err := r.initiateDrain(ctx, fresh); err != nil {
+			if err != nil {
+				return actionTaken, inProgress, err
+			}
+			if err := r.initiateValidatedDrain(ctx, fresh); err != nil {
 				return actionTaken, inProgress, fmt.Errorf(
 					"failed to initiate drain for extra pod %s: %w",
 					podToDrain.Name,
@@ -1024,7 +1037,7 @@ func (r *ShardReconciler) handleRollingUpdates(
 	var waitPrimary *corev1.Pod
 	for _, name := range podNames {
 		pod := existingPods[name]
-		if quarantinedPod(shard, pod.Name) {
+		if quarantineHeldPod(shard, pod) {
 			continue
 		}
 		podIdx, _ := resolvePodIndex(pod.Name)
@@ -1175,7 +1188,7 @@ func (r *ShardReconciler) classifyDesiredPods(
 			continue
 		}
 		role := resolvePodRole(shard, pod.Name)
-		if quarantinedPod(shard, pod.Name) {
+		if quarantineHeldPod(shard, pod) {
 			continue
 		}
 		switch {
@@ -1238,7 +1251,7 @@ func unreadyExtras(shard *multigresv1alpha1.Shard, pods []corev1.Pod) []*corev1.
 		}
 		role := resolvePodRole(shard, pod.Name)
 		if isPodReady(pod) || isMaintenanceSurge(pod) || role == "PRIMARY" ||
-			quarantinedPod(shard, pod.Name) || !pod.DeletionTimestamp.IsZero() ||
+			quarantineHeldPod(shard, pod) || !pod.DeletionTimestamp.IsZero() ||
 			pod.Annotations[metadata.AnnotationDrainState] != "" {
 			continue
 		}
@@ -1531,7 +1544,7 @@ func (r *ShardReconciler) topoStrandedPod(
 ) *corev1.Pod {
 	var candidates []*corev1.Pod
 	for _, name := range slices.Sorted(maps.Keys(pods)) {
-		if !quarantinedPod(shard, name) && podTopoDrifted(pods[name], shard) {
+		if !quarantineHeldPod(shard, pods[name]) && podTopoDrifted(pods[name], shard) {
 			candidates = append(candidates, pods[name])
 		}
 	}
@@ -1595,28 +1608,9 @@ func podTopoDrifted(pod *corev1.Pod, shard *multigresv1alpha1.Shard) bool {
 		pod.Annotations[metadata.AnnotationDrainState] != "" || poolerDataReady(pod) {
 		return false
 	}
-	for _, c := range pod.Spec.Containers {
-		if c.Name != multipoolerContainerName {
-			continue
-		}
-		var addr, root string
-		var haveAddr, haveRoot bool
-		for _, arg := range c.Args {
-			if v, ok := strings.CutPrefix(arg, topoGlobalAddressFlag); ok {
-				addr, haveAddr = v, true
-			} else if v, ok := strings.CutPrefix(arg, topoGlobalRootFlag); ok {
-				root, haveRoot = v, true
-			}
-		}
-		// A pod missing either flag was not built by this operator's
-		// multipooler template, so there is no topology to compare.
-		if !haveAddr || !haveRoot {
-			return false
-		}
-		return addr != shard.Spec.GlobalTopoServer.Address ||
-			root != shard.Spec.GlobalTopoServer.RootPath
-	}
-	return false
+	address, root, ok := poolerTopologyArgs(pod)
+	return ok &&
+		(address != shard.Spec.GlobalTopoServer.Address || root != shard.Spec.GlobalTopoServer.RootPath)
 }
 
 func poolerDataReady(pod *corev1.Pod) bool {
@@ -1644,12 +1638,14 @@ func (r *ShardReconciler) selectPodToDrain(
 	var bestScore int
 
 	for _, pod := range extraPods {
-		if pod == nil || quarantinedPod(shard, pod.Name) ||
-			shard.Status.PodRoles[pod.Name] == "PRIMARY" || shard.Status.PodPostures[pod.Name] == "PRIMARY" {
+		if pod == nil || quarantineHeldPod(shard, pod) {
 			continue
 		}
 		score, _ := resolvePodIndex(pod.Name) // higher index gets higher score
 		role := resolvePodRole(shard, pod.Name)
+		if role == "PRIMARY" {
+			score -= 1000
+		}
 
 		// Prefer non-ready pods
 		isReady := false
@@ -1778,10 +1774,13 @@ func (r *ShardReconciler) cleanupPodPVC(
 		return fmt.Errorf("failed to fetch PVC %s for cleanup: %w", pvcName, err)
 	}
 
-	if _, allowed := r.quarantineClearTarget(ctx, nil, shard, pod); !allowed {
-		return errQuarantineHold
-	}
-	if err := pvcutil.MarkOrphan(ctx, r.Client, pvc, shard.GetUID(), time.Now()); err != nil {
+	if err := pvcutil.MarkOrphanIfUnchanged(
+		ctx,
+		r.Client,
+		pvc,
+		shard.GetUID(),
+		time.Now(),
+	); err != nil {
 		logger.Error(err, "Failed to mark PVC orphan for "+reason+" pod", "pvc", pvcName)
 		return fmt.Errorf("failed to mark PVC %s orphan: %w", pvcName, err)
 	}

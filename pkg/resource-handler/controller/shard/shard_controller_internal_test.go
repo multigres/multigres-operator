@@ -2063,7 +2063,12 @@ func TestCreateMissingResources(t *testing.T) {
 		}
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard, pod, pvc).Build()
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		existingPods := map[string]*corev1.Pod{podName: pod}
 		existingPVCs := map[string]*corev1.PersistentVolumeClaim{pvcName: pvc}
@@ -2114,7 +2119,12 @@ func TestCreateMissingResources(t *testing.T) {
 		}
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard, pvc).Build()
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		existingPods := map[string]*corev1.Pod{}
 		existingPVCs := map[string]*corev1.PersistentVolumeClaim{pvcName: pvc}
@@ -2171,7 +2181,12 @@ func TestCreateMissingResources(t *testing.T) {
 		}
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard, pod, pvc).Build()
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		existingPods := map[string]*corev1.Pod{podName: pod}
 		existingPVCs := map[string]*corev1.PersistentVolumeClaim{pvcName: pvc}
@@ -2221,7 +2236,12 @@ func TestCreateMissingResources(t *testing.T) {
 			}
 
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard, pod, pvc).Build()
-			r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+			r := &ShardReconciler{
+				Client:          c,
+				Scheme:          scheme,
+				Recorder:        record.NewFakeRecorder(10),
+				CreateTopoStore: emptyQuarantineTestStore,
+			}
 
 			existingPods := map[string]*corev1.Pod{podName: pod}
 			existingPVCs := map[string]*corev1.PersistentVolumeClaim{pvcName: pvc}
@@ -2292,7 +2312,12 @@ func TestCreateMissingResources(t *testing.T) {
 		}
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard, pod0, pvc0).Build()
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		existingPods := map[string]*corev1.Pod{podName0: pod0}
 		existingPVCs := map[string]*corev1.PersistentVolumeClaim{pvcName0: pvc0}
@@ -2335,7 +2360,12 @@ func TestCreateMissingResources(t *testing.T) {
 		shard := baseShard.DeepCopy()
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard).Build()
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		_, actionTaken, err := r.createMissingResources(
 			context.Background(),
@@ -2400,7 +2430,12 @@ func TestCreateMissingResources(t *testing.T) {
 			WithScheme(scheme).
 			WithObjects(shard, pod0, pod1, pvc0, pvc1).
 			Build()
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		existingPods := map[string]*corev1.Pod{podName0: pod0, podName1: pod1}
 		existingPVCs := map[string]*corev1.PersistentVolumeClaim{pvcName0: pvc0, pvcName1: pvc1}
@@ -2443,7 +2478,12 @@ func TestCreateMissingResources(t *testing.T) {
 		pvcName := BuildPoolDataPVCName(shard, poolName, cellName, 0)
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard).Build()
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		existingPods := map[string]*corev1.Pod{}
 		existingPVCs := map[string]*corev1.PersistentVolumeClaim{}
@@ -2494,7 +2534,12 @@ func TestCreateMissingResources(t *testing.T) {
 				return nil
 			},
 		})
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		_, _, err := r.createMissingResources(
 			context.Background(), shard, poolName, cellName, poolSpec,
@@ -2517,7 +2562,12 @@ func TestCreateMissingResources(t *testing.T) {
 				return nil
 			},
 		})
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		_, _, err := r.createMissingResources(
 			context.Background(), shard, poolName, cellName, poolSpec,
@@ -2547,7 +2597,12 @@ func TestCreateMissingResources(t *testing.T) {
 				return testutil.ErrNetworkTimeout
 			},
 		})
-		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+		r := &ShardReconciler{
+			Client:          c,
+			Scheme:          scheme,
+			Recorder:        record.NewFakeRecorder(10),
+			CreateTopoStore: emptyQuarantineTestStore,
+		}
 
 		existingPods := map[string]*corev1.Pod{podName: pod}
 		existingPVCs := map[string]*corev1.PersistentVolumeClaim{pvcName: pvc}

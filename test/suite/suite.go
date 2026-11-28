@@ -273,6 +273,13 @@ func register(ctx context.Context, mgr manager.Manager, s *ctrltest.Suite) error
 		APIReader:       mgr.GetAPIReader(),
 		PoolerClients:   poolerclient.Static(faultingRPC{FakeClient: rpc, sim: poolers}),
 		CreateTopoStore: topo.ForShard,
+		ReadTopologyStoreID: func(_ context.Context, _ string, ref multigresv1alpha1.GlobalTopoServerRef) (string, error) {
+			// Workload topology calls use the registry, not the simulated etcd Pods.
+			return fmt.Sprintf(
+				"%p",
+				topo.Store(topoKey{address: ref.Address, root: ref.RootPath}),
+			), nil
+		},
 		// A scenario that never lets a pooler register should not wait the
 		// production grace before its pod may be replaced.
 		UnregisteredPodGrace: 2 * time.Second,

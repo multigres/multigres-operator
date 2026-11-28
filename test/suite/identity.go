@@ -3,6 +3,7 @@ package suite
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -40,7 +41,8 @@ func MembersOf(ctx context.Context, c client.Client, key client.ObjectKey) (Memb
 		return Members{}, fmt.Errorf("shard %s: status.podRoles is empty", key)
 	}
 
-	var primaries, replicas, quarantined []string
+	var primaries, replicas []string
+	quarantined := slices.Clone(shard.Status.QuarantinedPods)
 	for pod, role := range roles {
 		switch role {
 		case "PRIMARY":
@@ -48,7 +50,9 @@ func MembersOf(ctx context.Context, c client.Client, key client.ObjectKey) (Memb
 		case "REPLICA":
 			replicas = append(replicas, pod)
 		case "QUARANTINED":
-			quarantined = append(quarantined, pod)
+			if !slices.Contains(quarantined, pod) {
+				quarantined = append(quarantined, pod)
+			}
 		default:
 			return Members{}, fmt.Errorf(
 				"shard %s: pod %s has unrecognized role %q", key, pod, role,

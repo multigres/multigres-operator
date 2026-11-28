@@ -32,6 +32,19 @@ func MarkOrphan(
 	ownerUID types.UID,
 	now time.Time,
 ) error {
+	return markOrphan(ctx, c, pvc, ownerUID, now, false)
+}
+
+// MarkOrphanIfUnchanged enrolls the exact PVC version that was checked.
+func MarkOrphanIfUnchanged(ctx context.Context, c client.Client, pvc *corev1.PersistentVolumeClaim,
+	ownerUID types.UID, now time.Time,
+) error {
+	return markOrphan(ctx, c, pvc, ownerUID, now, true)
+}
+
+func markOrphan(ctx context.Context, c client.Client, pvc *corev1.PersistentVolumeClaim,
+	ownerUID types.UID, now time.Time, optimistic bool,
+) error {
 	if pvc == nil {
 		return fmt.Errorf("MarkOrphan: nil PVC")
 	}
@@ -40,6 +53,9 @@ func MarkOrphan(
 	// object until the API call succeeds.
 	base := pvc.DeepCopy()
 	patch := client.MergeFrom(base)
+	if optimistic {
+		patch = client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+	}
 
 	mutated := false
 

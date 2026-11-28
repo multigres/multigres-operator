@@ -3,9 +3,14 @@
 package shard
 
 import (
+	"context"
+	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/api/meta"
 
 	"github.com/multigres/multigres/go/common/rpcclient"
@@ -31,15 +36,90 @@ import (
 
 func TestQuarantineHoldsDesiredRolloutCleanup(t *testing.T) {
 	t.Parallel()
-	testQuarantineHoldsDesiredRolloutCleanup(t, false)
+	testQuarantineHoldsDesiredRolloutCleanup(t, "rollout")
 }
 
 func TestQuarantineHoldsSourceNativeSidecar(t *testing.T) {
 	t.Parallel()
-	testQuarantineHoldsDesiredRolloutCleanup(t, true)
+	testQuarantineHoldsDesiredRolloutCleanup(t, "trusted-source")
 }
 
-func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, sourceNativeSidecar bool) {
+func TestQuarantineTerminalReplacementWaits(t *testing.T) {
+	t.Parallel()
+	testQuarantineHoldsDesiredRolloutCleanup(t, "terminal")
+}
+
+func TestQuarantineUntrustedSourceNeedsSupervision(t *testing.T) {
+	t.Parallel()
+	testQuarantineHoldsDesiredRolloutCleanup(t, "unknown-source")
+}
+
+func TestQuarantineVerificationErrorRetriesCleanup(t *testing.T) {
+	t.Parallel()
+	testQuarantineHoldsDesiredRolloutCleanup(t, "transient")
+}
+
+func TestQuarantineDeleteChecksPodVersion(t *testing.T) {
+	t.Parallel()
+	testQuarantineHoldsDesiredRolloutCleanup(t, "delete-conflict")
+}
+
+func TestQuarantineDrainAdvanceChecksPodVersion(t *testing.T) {
+	t.Parallel()
+	testQuarantineHoldsDesiredRolloutCleanup(t, "patch-conflict")
+}
+
+// podWriteRace makes a real API update after controller validation, but before
+// applying the drain patch or Pod delete under test.
+type podWriteRace struct {
+	client.Client
+	name         string
+	beforeDelete bool
+	fired        bool
+}
+
+func (c *podWriteRace) race(ctx context.Context, obj client.Object) error {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || c.fired || pod.Name != c.name {
+		return nil
+	}
+	fresh := &corev1.Pod{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(pod), fresh); err != nil {
+		return err
+	}
+	fresh.Labels["test.multigres.com/newer"] = "true"
+	c.fired = true
+	return c.Update(ctx, fresh)
+}
+
+func (c *podWriteRace) Patch(
+	ctx context.Context,
+	obj client.Object,
+	patch client.Patch,
+	opts ...client.PatchOption,
+) error {
+	if !c.beforeDelete {
+		if err := c.race(ctx, obj); err != nil {
+			return err
+		}
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func (c *podWriteRace) Delete(
+	ctx context.Context,
+	obj client.Object,
+	opts ...client.DeleteOption,
+) error {
+	if c.beforeDelete {
+		if err := c.race(ctx, obj); err != nil {
+			return err
+		}
+	}
+	return c.Client.Delete(ctx, obj, opts...)
+}
+
+func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, scenario string) {
 	t.Helper()
 	ctx := t.Context()
 	scheme := postureTestScheme(t)
@@ -117,10 +197,32 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, sourceNativeSidecar 
 		Client: ownership.SkipNoopApplies(c), APIReader: c, Scheme: scheme,
 		Recorder: record.NewFakeRecorder(500), PoolerClients: poolerclient.Static(rpc),
 	}
+	sourceRef := shard.Spec.GlobalTopoServer
+	if scenario == "trusted-source" {
+		sourceRef.CASecret = "source-ca"
+		sourceRef.ClientCertSecret = "source-client"
+		shard.Spec.GlobalTopoServer = sourceRef
+		require.NoError(t, c.Update(ctx, shard))
+	}
+	var sourceReads, untrustedDials int
+	var failTopology bool
+	r.ReadTopologyStoreID = func(_ context.Context, _ string, ref multigresv1alpha1.GlobalTopoServerRef) (string, error) {
+		return ref.Address, nil
+	}
 	r.CreateTopoStore = func(request *multigresv1alpha1.Shard) (topoclient.Store, error) {
+		if failTopology {
+			failTopology = false
+			return nil, fmt.Errorf("transient topology verification failure")
+		}
 		if request.Spec.GlobalTopoServer.Address == "new:2379" {
 			return &disruptionTopo{}, nil
 		}
+		if request.Spec.GlobalTopoServer.Address != sourceRef.Address {
+			untrustedDials++
+			return nil, fmt.Errorf("attempted to dial untrusted topology")
+		}
+		sourceReads++
+		require.Equal(t, sourceRef, request.Spec.GlobalTopoServer)
 		var indexes []int
 		if quarantine {
 			indexes = []int{1}
@@ -176,7 +278,7 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, sourceNativeSidecar 
 	require.Equal(t, "REPLICA", shard.Status.PodRoles[target.Name])
 	var p corev1.Pod
 	require.NoError(t, c.Get(ctx, podKey(target), &p))
-	if sourceNativeSidecar {
+	if scenario == "trusted-source" || scenario == "unknown-source" {
 		// Recreate the same rendered pooler using the native sidecar layout,
 		// then move the Shard. Only the source store will advertise quarantine.
 		require.NoError(t, c.Delete(ctx, &p))
@@ -188,9 +290,16 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, sourceNativeSidecar 
 		moved := false
 		for i, container := range p.Spec.Containers {
 			if container.Name == multipoolerContainerName {
+				if scenario == "unknown-source" {
+					for j, arg := range container.Args {
+						if strings.HasPrefix(arg, topoGlobalAddressFlag) {
+							container.Args[j] = topoGlobalAddressFlag + "unknown:2379"
+						}
+					}
+				}
 				container.RestartPolicy = ptr.To(corev1.ContainerRestartPolicyAlways)
 				p.Spec.InitContainers = append(p.Spec.InitContainers, container)
-				p.Spec.Containers = append(p.Spec.Containers[:i], p.Spec.Containers[i+1:]...)
+				p.Spec.Containers = slices.Delete(p.Spec.Containers, i, i+1)
 				moved = true
 				break
 			}
@@ -198,26 +307,107 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, sourceNativeSidecar 
 		require.True(t, moved)
 		require.NoError(t, c.Create(ctx, &p))
 		shard.Spec.GlobalTopoServer.Address = "new:2379"
+		shard.Spec.GlobalTopoServer.CASecret = ""
+		shard.Spec.GlobalTopoServer.ClientCertSecret = ""
 	}
 
 	uid := p.UID
 	// A rollout is still necessary when its target enters quarantine between passes.
 	shard.Spec.PostgresConfig = map[string]string{"max_connections": "247"}
 	require.NoError(t, c.Update(ctx, shard))
-	p.Annotations[metadata.AnnotationDrainState] = metadata.DrainStateReadyForDeletion
-	require.NoError(t, c.Update(ctx, &p))
-	quarantine = true
+	if scenario == "terminal" {
+		p.Status.Phase = corev1.PodFailed
+		require.NoError(t, c.Status().Update(ctx, &p))
+	} else {
+		p.Annotations[metadata.AnnotationDrainState] = metadata.DrainStateReadyForDeletion
+		require.NoError(t, c.Update(ctx, &p))
+	}
+	if scenario == "transient" || scenario == "delete-conflict" || scenario == "patch-conflict" {
+		if scenario == "patch-conflict" {
+			p.Annotations[metadata.AnnotationDrainState] = metadata.DrainStateDraining
+			require.NoError(t, c.Update(ctx, &p))
+		}
+		failTopology = scenario == "transient"
+		race := &podWriteRace{
+			Client:       r.Client,
+			name:         target.Name,
+			beforeDelete: scenario == "delete-conflict",
+		}
+		if !failTopology {
+			r.Client = race
+		}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(shard)})
+		if scenario == "transient" {
+			require.ErrorContains(t, err, "transient topology verification failure")
+		} else {
+			require.True(t, race.fired)
+			require.True(
+				t,
+				apierrors.IsConflict(err),
+				"write should reject newer Pod version: %v",
+				err,
+			)
+		}
+		require.NoError(t, c.Get(ctx, podKey(target), &p))
+		require.Equal(t, uid, p.UID)
+		pass()
+		if scenario == "patch-conflict" {
+			require.NoError(t, c.Get(ctx, podKey(target), &p))
+			require.Equal(
+				t,
+				metadata.DrainStateAcknowledged,
+				p.Annotations[metadata.AnnotationDrainState],
+			)
+		} else {
+			require.True(t, apierrors.IsNotFound(c.Get(ctx, podKey(target), &p)))
+		}
+		return
+	}
+	quarantine = scenario != "unknown-source"
 	role = clustermetadata.RoutingRole_ROUTING_ROLE_PRIMARY
 	decision.LeaderId = target
 	posture(leader, md.PostgresStatus_POSTGRES_STATUS_STANDBY, true)
 	posture(target, md.PostgresStatus_POSTGRES_STATUS_PRIMARY, true)
+	readsBefore := sourceReads
 	pass()
+	require.Zero(t, untrustedDials)
 	require.NoError(t, c.Get(ctx, podKey(target), &p))
 	require.Equal(t, uid, p.UID)
 	require.Nil(t, p.DeletionTimestamp)
-	if !sourceNativeSidecar {
-		require.Equal(t, "PRIMARY", shard.Status.PodRoles[target.Name])
-		require.Contains(t, shard.Status.QuarantinedPods, target.Name)
+	if scenario == "unknown-source" {
+		condition := meta.FindStatusCondition(shard.Status.Conditions, conditionQuarantineTopology)
+		require.NotNil(t, condition)
+		require.Equal(t, "SourceUnverified", condition.Reason)
+		if shard.Annotations == nil {
+			shard.Annotations = make(map[string]string)
+		}
+
+		shard.Annotations[annotationSupervisedTopologyClearance] = topologyClearanceValue(
+			shard,
+			"unknown:2379",
+			sourceRef.RootPath,
+		)
+		require.NoError(t, c.Update(ctx, shard))
+		pass()
+		require.True(t, apierrors.IsNotFound(c.Get(ctx, podKey(target), &p)))
+		condition = meta.FindStatusCondition(shard.Status.Conditions, conditionQuarantineTopology)
+		require.NotNil(t, condition)
+		require.Equal(t, "SupervisedClearance", condition.Reason)
+		require.Zero(t, untrustedDials)
+		return
+	}
+	require.Equal(t, "PRIMARY", shard.Status.PodRoles[target.Name])
+	require.Contains(t, shard.Status.QuarantinedPods, target.Name)
+	if scenario == "trusted-source" {
+		require.Greater(t, sourceReads, readsBefore)
+		require.NotNil(t, shard.Status.PreviousTopology)
+		require.Equal(t, sourceRef, shard.Status.PreviousTopology.Ref)
+	}
+	if scenario == "rollout" {
+		pass()
+		condition := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate")
+		require.NotNil(t, condition)
+		require.NotEqual(t, "PodsUpToDate", condition.Reason)
 	}
 
 	claim := &corev1.PersistentVolumeClaim{}
@@ -229,7 +419,7 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, sourceNativeSidecar 
 	require.NotContains(t, claim.Labels, metadata.LabelOrphan)
 }
 
-func TestPrimaryOnlyScaleDownReportsHandoff(t *testing.T) {
+func TestPrimaryOnlyScaleDownPreservesMainCleanup(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	scheme := postureTestScheme(t)
@@ -367,19 +557,14 @@ func TestPrimaryOnlyScaleDownReportsHandoff(t *testing.T) {
 	pool.ReplicasPerCell = ptr.To(int32(1))
 	shard.Spec.Pools[qrPool] = pool
 	require.NoError(t, c.Update(ctx, shard))
-	checkHandoff := func(state string) *corev1.Pod {
-		t.Helper()
-		pass()
-		p := &corev1.Pod{}
-		require.NoError(t, c.Get(ctx, podKey(target), p))
-		require.Equal(t, state, p.Annotations[metadata.AnnotationDrainState])
-		require.Nil(t, p.DeletionTimestamp)
-		condition := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate")
-		require.NotNil(t, condition)
-		require.Equal(t, "RolloutBlocked", condition.Reason)
-		require.Contains(t, condition.Message, "primary handoff")
-		require.Contains(t, condition.Message, target.Name)
-		return p
+	p := &corev1.Pod{}
+	require.NoError(t, c.Get(ctx, podKey(target), p))
+	p.Annotations[metadata.AnnotationDrainState] = metadata.DrainStateReadyForDeletion
+	require.NoError(t, c.Update(ctx, p))
+	pass()
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, podKey(target), p)))
+	condition := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate")
+	if condition != nil {
+		require.NotContains(t, condition.Message, "waiting for primary handoff")
 	}
-	checkHandoff("")
 }

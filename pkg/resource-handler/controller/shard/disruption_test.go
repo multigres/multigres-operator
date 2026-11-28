@@ -24,6 +24,10 @@ import (
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 )
 
+func emptyQuarantineTestStore(*multigresv1alpha1.Shard) (topoclient.Store, error) {
+	return &disruptionTopo{}, nil
+}
+
 type disruptionTopo struct {
 	topoclient.Store
 	poolers []*topoclient.MultipoolerInfo
@@ -243,8 +247,12 @@ func TestScaleDownUnregisteredExtra(t *testing.T) {
 				false,
 				&shardRolloutTracker{},
 			)
-			if err != nil || action {
-				t.Fatalf("remaining primary must not drain: action=%v err=%v", action, err)
+			if err != nil || !action {
+				t.Fatalf(
+					"remaining ordinary primary follows main scale-down: action=%v err=%v",
+					action,
+					err,
+				)
 			}
 		})
 	}
