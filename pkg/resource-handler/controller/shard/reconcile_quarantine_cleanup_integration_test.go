@@ -69,6 +69,42 @@ func TestQuarantineDrainAdvanceChecksPodVersion(t *testing.T) {
 	testQuarantineHoldsDesiredRolloutCleanup(t, "patch-conflict")
 }
 
+func TestQuarantineDuplicateRecordsPreservePrimaryPosture(t *testing.T) {
+	t.Parallel()
+	testQuarantineHoldsDesiredRolloutCleanup(t, "duplicate-record")
+}
+
+func TestQuarantineLegacyStatusSurvivesPartialRead(t *testing.T) {
+	t.Parallel()
+	testQuarantineHoldsDesiredRolloutCleanup(t, "legacy-partial")
+}
+
+const quarantineUnavailableCell = "z-unavailable"
+
+// quarantineObservationFaults controls read order and availability at the store
+// boundary. In particular the duplicate is always returned after the primary.
+type quarantineObservationFaults struct {
+	topoclient.Store
+	duplicate *topoclient.MultipoolerInfo
+	partial   bool
+}
+
+func (s quarantineObservationFaults) GetMultipoolersByCell(
+	ctx context.Context, cell string, opts *topoclient.GetMultipoolersByCellOptions,
+) ([]*topoclient.MultipoolerInfo, error) {
+	if cell == quarantineUnavailableCell {
+		if s.partial {
+			return nil, fmt.Errorf("UNAVAILABLE: simulated cell read failure")
+		}
+		return nil, nil
+	}
+	poolers, err := s.Store.GetMultipoolersByCell(ctx, cell, opts)
+	if err == nil && cell == qrCell && s.duplicate != nil {
+		poolers = append(poolers, s.duplicate)
+	}
+	return poolers, err
+}
+
 // podWriteRace makes a real API update after controller validation, but before
 // applying the drain patch or Pod delete under test.
 type podWriteRace struct {
@@ -143,6 +179,9 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, scenario string) {
 	pool.Type = "readWrite"
 	pool.Storage.Size = "1Gi"
 	pool.ReplicasPerCell = ptr.To(int32(2))
+	if scenario == "legacy-partial" {
+		pool.Cells = append(pool.Cells, quarantineUnavailableCell)
+	}
 	shard.Spec.Pools[qrPool] = pool
 	require.NoError(t, c.Create(ctx, shard))
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
@@ -205,7 +244,8 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, scenario string) {
 		require.NoError(t, c.Update(ctx, shard))
 	}
 	var sourceReads, untrustedDials int
-	var failTopology bool
+	var failTopology, partial bool
+	var duplicate *topoclient.MultipoolerInfo
 	r.ReadTopologyStoreID = func(_ context.Context, _ string, ref multigresv1alpha1.GlobalTopoServerRef) (string, error) {
 		return ref.Address, nil
 	}
@@ -249,7 +289,11 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, scenario string) {
 			)
 			require.NoError(t, err)
 		}
-		return store, nil
+		return quarantineObservationFaults{
+			Store:     store,
+			duplicate: duplicate,
+			partial:   partial,
+		}, nil
 	}
 	pass := func() ctrl.Result {
 		t.Helper()
@@ -278,6 +322,65 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, scenario string) {
 	require.Equal(t, "REPLICA", shard.Status.PodRoles[target.Name])
 	var p corev1.Pod
 	require.NoError(t, c.Get(ctx, podKey(target), &p))
+	switch scenario {
+	case "duplicate-record":
+		// The later record has a different service ID but resolves to the same
+		// rendered Pod by its advertised DNS hostname.
+		aliasID := &clustermetadata.ID{Cell: qrCell, Name: BuildPoolServiceID(p.Name)}
+		duplicate = &topoclient.MultipoolerInfo{Multipooler: &clustermetadata.Multipooler{
+			Id: aliasID,
+			Hostname: strings.Join(
+				[]string{p.Spec.Hostname, p.Spec.Subdomain, p.Namespace, "svc"},
+				".",
+			),
+			RoutingState: &clustermetadata.RoutingState{
+				Role: clustermetadata.RoutingRole_ROUTING_ROLE_REPLICA,
+			},
+			LifecycleStatus: &clustermetadata.PoolerLifecycle{
+				Status: clustermetadata.PoolerLifecycleStatus_LIFECYCLE_QUARANTINED,
+			},
+		}}
+		role = clustermetadata.RoutingRole_ROUTING_ROLE_PRIMARY
+		posture(target, md.PostgresStatus_POSTGRES_STATUS_PRIMARY, true)
+		posture(aliasID, md.PostgresStatus_POSTGRES_STATUS_STANDBY, true)
+		pass()
+		pass()
+		require.Contains(t, shard.Status.QuarantinedPods, p.Name)
+		require.Equal(t, "PRIMARY", shard.Status.PodRoles[p.Name])
+		require.Equal(t, "PRIMARY", shard.Status.PodPostures[p.Name])
+		condition := meta.FindStatusCondition(shard.Status.Conditions, "PostureConsistent")
+		require.NotNil(t, condition)
+		require.Equal(t, metav1.ConditionFalse, condition.Status)
+		require.Equal(t, "MultiplePrimaries", condition.Reason)
+		// Once the other Pod demotes, the alias must not manufacture a routing
+		// mismatch for the one remaining write-capable primary.
+		posture(leader, md.PostgresStatus_POSTGRES_STATUS_STANDBY, true)
+		pass()
+		pass()
+		condition = meta.FindStatusCondition(shard.Status.Conditions, "PostureConsistent")
+		require.NotNil(t, condition)
+		require.Equal(t, metav1.ConditionTrue, condition.Status)
+		return
+	case "legacy-partial":
+		// Simulate status written by a controller before quarantine had its own
+		// field. The readable cell only advertises a replica for this Pod.
+		shard.Status.PodRoles[p.Name] = "QUARANTINED"
+		require.Empty(t, shard.Status.QuarantinedPods)
+		require.Empty(t, shard.Status.QuarantineHeldPods)
+		require.NoError(t, c.Status().Update(ctx, shard))
+		partial = true
+		pass()
+		require.Equal(t, "QUARANTINED", shard.Status.PodRoles[p.Name])
+		require.Contains(t, shard.Status.QuarantinedPods, p.Name)
+		require.Equal(t, string(p.UID), shard.Status.QuarantineHeldPods[p.Name])
+		partial = false
+		pass()
+		require.Equal(t, "REPLICA", shard.Status.PodRoles[p.Name])
+		require.Empty(t, shard.Status.QuarantinedPods)
+		require.Equal(t, string(p.UID), shard.Status.QuarantineHeldPods[p.Name])
+		return
+	}
+
 	if scenario == "trusted-source" || scenario == "unknown-source" {
 		// Recreate the same rendered pooler using the native sidecar layout,
 		// then move the Shard. Only the source store will advertise quarantine.
