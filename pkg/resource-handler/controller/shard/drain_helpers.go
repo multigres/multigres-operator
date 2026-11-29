@@ -37,6 +37,7 @@ func clearDrainAnnotations(ctx context.Context, k8sClient client.Client, pod *co
 	patch := client.MergeFrom(pod.DeepCopy())
 	delete(pod.Annotations, metadata.AnnotationDrainState)
 	delete(pod.Annotations, metadata.AnnotationDrainRequestedAt)
+	delete(pod.Annotations, metadata.AnnotationDrainOrigin)
 	if err := k8sClient.Patch(ctx, pod, patch); err != nil {
 		return fmt.Errorf("failed to clear drain annotations for pod %s: %w", pod.Name, err)
 	}
@@ -44,15 +45,24 @@ func clearDrainAnnotations(ctx context.Context, k8sClient client.Client, pod *co
 }
 
 // initiateDrain sets the drain-requested annotation on a pod via merge patch.
-func (r *ShardReconciler) initiateDrain(ctx context.Context, pod *corev1.Pod) error {
+func (r *ShardReconciler) initiateDrain(
+	ctx context.Context, shard *multigresv1alpha1.Shard, pod *corev1.Pod,
+) error {
 	patch := client.MergeFrom(pod.DeepCopy())
 	if pod.Annotations == nil {
 		pod.Annotations = make(map[string]string)
 	}
 	pod.Annotations[metadata.AnnotationDrainState] = metadata.DrainStateRequested
+	pod.Annotations[metadata.AnnotationDrainOrigin] = drainOrigin(shard, pod)
 	pod.Annotations[metadata.AnnotationDrainRequestedAt] = time.Now().UTC().Format(time.RFC3339)
 	if err := r.Patch(ctx, pod, patch); err != nil {
 		return fmt.Errorf("failed to initiate drain for pod %s: %w", pod.Name, err)
 	}
 	return nil
+}
+
+// drainOrigin records where the request was admitted. A match says nothing
+// about whether the current rendered config or data plane still wants it.
+func drainOrigin(shard *multigresv1alpha1.Shard, pod *corev1.Pod) string {
+	return fmt.Sprintf("%s/%d/%s", shard.UID, shard.Generation, pod.UID)
 }

@@ -420,6 +420,7 @@ func main() {
 		}
 	}
 
+	cacheOptions := cacheopts.New(defaultNS, laptopNS, watchNamespace)
 	mgr, err := ctrl.NewManager(config, ctrl.Options{
 		Scheme:                  scheme,
 		Metrics:                 metricsServerOptions,
@@ -431,7 +432,7 @@ func main() {
 		// RELEASE LEADER ON CANCEL: Enables faster failover during rolling upgrades
 		LeaderElectionReleaseOnCancel: true,
 
-		Cache: cacheopts.New(defaultNS, laptopNS, watchNamespace),
+		Cache: cacheOptions,
 		WebhookServer: ctrlwebhook.NewServer(ctrlwebhook.Options{
 			Port:    webhookPort,
 			CertDir: webhookCertDir,
@@ -581,10 +582,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	unmanagedPoolPods, err := cacheopts.NewUnmanagedPoolPodInformers(mgr, cacheOptions)
+	if err != nil {
+		setupLog.Error(err, "unable to create unmanaged pool Pod watch")
+		os.Exit(1)
+	}
+
 	if err = (&shardcontroller.ShardReconciler{
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
 		Recorder:                 mgr.GetEventRecorderFor("shard-controller"),
+		UnmanagedPoolPods:        unmanagedPoolPods,
 		APIReader:                mgr.GetAPIReader(),
 		PoolerClients:            poolerClients,
 		LitePodPriorityClassName: litePodPriorityClassName,

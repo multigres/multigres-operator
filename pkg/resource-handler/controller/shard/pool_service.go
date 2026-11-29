@@ -15,7 +15,7 @@ import (
 
 const (
 	// PoolComponentName is the component label value for pool resources
-	PoolComponentName = "shard-pool"
+	PoolComponentName = metadata.ComponentShardPool
 )
 
 // BuildPoolHeadlessService creates a headless Service for a pool's pods in a specific cell.

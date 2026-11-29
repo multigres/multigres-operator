@@ -3,6 +3,7 @@ package shard
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -12,9 +13,11 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1195,6 +1198,16 @@ func TestSetupWithManager(t *testing.T) {
 		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 			Scheme:  scheme,
 			Metrics: metricsserver.Options{BindAddress: "0"},
+			MapperProvider: func(*rest.Config, *http.Client) (meta.RESTMapper, error) {
+				mapper := meta.NewDefaultRESTMapper(
+					[]schema.GroupVersion{multigresv1alpha1.GroupVersion},
+				)
+				mapper.Add(
+					multigresv1alpha1.GroupVersion.WithKind("Shard"),
+					meta.RESTScopeNamespace,
+				)
+				return mapper, nil
+			},
 		})
 		if err != nil {
 			t.Fatalf("Failed to create manager: %v", err)
@@ -2827,7 +2840,11 @@ func TestInitiateDrain(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
 		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
 
-		if err := r.initiateDrain(context.Background(), pod); err != nil {
+		if err := r.initiateDrain(
+			context.Background(),
+			&multigresv1alpha1.Shard{},
+			pod,
+		); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
@@ -2864,7 +2881,7 @@ func TestInitiateDrain(t *testing.T) {
 		})
 		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
 
-		err := r.initiateDrain(context.Background(), pod)
+		err := r.initiateDrain(context.Background(), &multigresv1alpha1.Shard{}, pod)
 		if err == nil {
 			t.Error("expected error on patch failure")
 		}
