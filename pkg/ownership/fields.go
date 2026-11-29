@@ -258,12 +258,17 @@ var Fields = []Field{
 		Class:   Observation,
 	},
 	// drain_helpers.go resolvePodRole chooses the primary or replica removal path,
-	// reconcile_quarantine.go reconcileQuarantine protects recorded primaries, and
+	// scale-down protects recorded primaries, and
 	// disruption.go CheckDisruption blocks unsafe drains. status.go hasPrimary and
 	// reconcile_data_plane.go reconcileDataPlane treat missing roles as no primary;
 	// reconcilePodRoles refreshes them from topology before those checks.
 	{Kind: kindShard, Path: ".status.podRoles", Manager: ManagerShard, Class: Gate},
 	{Kind: kindShard, Path: ".status.podPostures", Manager: ManagerShard, Class: Observation},
+	// Lifecycle evidence prevents automated removal independently of routing role.
+	{Kind: kindShard, Path: ".status.quarantinedPods", Manager: ManagerShard, Class: Gate},
+	{Kind: kindShard, Path: ".status.quarantineHeldPods", Manager: ManagerShard, Class: Gate},
+	{Kind: kindShard, Path: ".status.currentTopology", Manager: ManagerShard, Class: Gate},
+	{Kind: kindShard, Path: ".status.previousTopology", Manager: ManagerShard, Class: Gate},
 	{Kind: kindShard, Path: ".status.readyReplicas", Manager: ManagerShard, Class: Observation},
 
 	// Pod

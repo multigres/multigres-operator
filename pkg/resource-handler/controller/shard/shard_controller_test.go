@@ -1960,7 +1960,7 @@ func TestScaleDown_HealthGateBlocksDrain(t *testing.T) {
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 		r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
-		observeHealthyDisruption(t, r, shard, poolName, cellName)
+		configureScaleDownFixture(t, r, shard, poolName, cellName, 2, podName0)
 
 		existingPods := make(map[string]*corev1.Pod, len(pods))
 		for _, p := range pods {
@@ -2073,7 +2073,7 @@ func TestScaleDown_HealthGateBlocksDrain(t *testing.T) {
 		shard.Spec.Pools = map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec{
 			multigresv1alpha1.PoolName(poolName): {ReplicasPerCell: ptr.To(int32(2))},
 		}
-		observeHealthyDisruption(t, r, shard, poolName, cellName)
+		configureScaleDownFixture(t, r, shard, poolName, cellName, 2, podName0)
 
 		existingPods := make(map[string]*corev1.Pod, len(pods))
 		for _, p := range pods {

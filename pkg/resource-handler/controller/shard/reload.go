@@ -101,7 +101,7 @@ func (r *ShardReconciler) reconcileReloadState(
 		if podReload == desired {
 			continue // already current
 		}
-		if !pod.DeletionTimestamp.IsZero() ||
+		if quarantineHeldPod(shard, pod) || !pod.DeletionTimestamp.IsZero() ||
 			pod.Annotations[metadata.AnnotationDrainState] != "" {
 			continue // terminating or draining
 		}

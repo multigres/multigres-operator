@@ -34,15 +34,19 @@ func TestCheckShardReplication_QuarantinedClassification(t *testing.T) {
 
 	findings := collectFindings(o)
 	if len(findings) != 1 {
-		t.Fatalf("expected exactly 1 finding (the quarantine warning), got %d: %+v", len(findings), findings)
+		t.Fatalf(
+			"expected exactly 1 finding (the quarantine warning), got %d: %+v",
+			len(findings),
+			findings,
+		)
 	}
 
 	f := findings[0]
 	if f.Severity != report.SeverityWarn {
 		t.Errorf("expected Warn severity, got %s", f.Severity)
 	}
-	if !strings.Contains(f.Message, "QUARANTINED") {
-		t.Errorf("expected message to mention QUARANTINED, got %q", f.Message)
+	if !strings.Contains(f.Message, "need supervised recovery") {
+		t.Errorf("expected message to require supervised recovery, got %q", f.Message)
 	}
 	if strings.Contains(f.Message, "DRAINED") {
 		t.Errorf("message should no longer reference DRAINED, got %q", f.Message)
@@ -52,7 +56,10 @@ func TestCheckShardReplication_QuarantinedClassification(t *testing.T) {
 	}
 	qp, ok := f.Details["quarantinedPods"].([]string)
 	if !ok {
-		t.Fatalf("expected Details[quarantinedPods] to be []string, got %T", f.Details["quarantinedPods"])
+		t.Fatalf(
+			"expected Details[quarantinedPods] to be []string, got %T",
+			f.Details["quarantinedPods"],
+		)
 	}
 	if len(qp) != 1 || qp[0] != "s1-primary-zone1-2" {
 		t.Errorf("expected quarantinedPods=[s1-primary-zone1-2], got %v", qp)
@@ -65,6 +72,7 @@ func TestCheckReplication_QuarantinedNotCountedAsReplica(t *testing.T) {
 	shard := &multigresv1alpha1.Shard{
 		ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "test-ns"},
 		Status: multigresv1alpha1.ShardStatus{
+			QuarantinedPods: []string{"s1-primary-zone1-0"},
 			PodRoles: map[string]string{
 				"s1-primary-zone1-0": "PRIMARY",
 				"s1-primary-zone1-1": "REPLICA",
@@ -88,8 +96,8 @@ func TestCheckReplication_QuarantinedNotCountedAsReplica(t *testing.T) {
 		t.Fatalf("expected 1 shard entry, got %#v", repl["shards"])
 	}
 	entry := shardsData[0]
-	if got := entry["quarantinedCount"]; got != 1 {
-		t.Errorf("expected quarantinedCount=1, got %v", got)
+	if got := entry["quarantinedCount"]; got != 2 {
+		t.Errorf("expected quarantinedCount=2, got %v", got)
 	}
 	if got := entry["replicaCount"]; got != 1 {
 		t.Errorf("expected replicaCount=1 (quarantined pod excluded), got %v", got)

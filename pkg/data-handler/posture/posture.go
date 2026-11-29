@@ -33,8 +33,9 @@ type Result struct {
 	Mismatches        []string
 	PrimaryCount      int
 	// Incomplete reports that at least one cell or pooler was not observed.
-	Incomplete bool
-	Message    string
+	Incomplete                  bool
+	IncompleteOutsideQuarantine bool
+	Message                     string
 }
 
 // Readiness is the data-plane availability signal projected onto a Kubernetes
@@ -76,12 +77,13 @@ func Evaluate(
 	}
 	isTopoPrimary := make(map[string]bool)
 	incomplete := false
+	incompleteOutsideQuarantine := false
 
 	for _, cell := range topo.CollectCells(shard) {
 		poolers, err := store.GetMultipoolersByCell(ctx, cell, topo.ShardFilter(shard))
 		if err != nil {
 			if topo.IsTopoUnavailable(err) {
-				incomplete = true
+				incomplete, incompleteOutsideQuarantine = true, true
 				continue
 			}
 			return nil, fmt.Errorf("listing poolers in cell %q for posture check: %w", cell, err)
@@ -93,18 +95,20 @@ func Evaluate(
 			}
 			podName := matchPod(p, managedPodNames)
 			if podName == "" {
-				incomplete = true
+				incomplete, incompleteOutsideQuarantine = true, true
 				continue
 			}
 
-			isTopoPrimary[podName] = topo.IsPrimaryPooler(p.Multipooler)
-			postures[podName], readiness[podName] = observePooler(
-				ctx,
-				rpcClient,
-				p.Multipooler,
-			)
-			if postures[podName] == "UNKNOWN" {
+			isTopoPrimary[podName] = isTopoPrimary[podName] || topo.IsPrimaryPooler(p.Multipooler)
+			observed, ready := observePooler(ctx, rpcClient, p.Multipooler)
+			previous := postures[podName]
+			if observed == "PRIMARY" || previous == "" || previous == "UNKNOWN" {
+				postures[podName], readiness[podName] = observed, ready
+			}
+			if observed == "UNKNOWN" {
 				incomplete = true
+				incompleteOutsideQuarantine = incompleteOutsideQuarantine ||
+					!topo.IsQuarantinedPooler(p.Multipooler)
 			}
 		}
 	}
@@ -113,7 +117,12 @@ func Evaluate(
 		return nil, nil
 	}
 
-	result := &Result{Postures: postures, Readiness: readiness, Incomplete: incomplete}
+	result := &Result{
+		Postures:                    postures,
+		Readiness:                   readiness,
+		Incomplete:                  incomplete,
+		IncompleteOutsideQuarantine: incompleteOutsideQuarantine,
+	}
 
 	var primaries []string
 	for podName, observed := range postures {

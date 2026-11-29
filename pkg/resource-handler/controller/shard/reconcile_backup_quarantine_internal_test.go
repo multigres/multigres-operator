@@ -1,7 +1,6 @@
 package shard
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -21,26 +20,25 @@ import (
 	"github.com/multigres/multigres-operator/pkg/ownership"
 )
 
-// Exercise the real data-plane phases across reconciles: quarantine consumes
-// the persisted backup condition before the next backup RPC updates it.
-func TestReconcileDataPlaneBackupHealthGatesQuarantine(t *testing.T) {
+// Verify backup health converges across reconciles without authorizing a wipe.
+func TestReconcileDataPlaneBackupHealthWithQuarantine(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	fullTime := now.Add(-5 * 24 * time.Hour)
 	fullLabel := fullTime.Format("20060102-150405") + "F"
 
 	for _, tc := range []struct {
-		name          string
-		backupType    string
-		suffix        string
-		age           time.Duration
-		withStop      bool
-		incomplete    bool
-		wantRemediate bool
+		name       string
+		backupType string
+		suffix     string
+		age        time.Duration
+		withStop   bool
+		incomplete bool
+		wantRecent bool
 	}{
-		{name: "fresh differential with stop timestamp", backupType: "diff", suffix: "D", age: time.Hour, withStop: true, wantRemediate: true},
-		{name: "fresh differential without stop timestamp", backupType: "diff", suffix: "D", age: time.Hour, wantRemediate: true},
-		{name: "fresh incremental with stop timestamp", backupType: "incr", suffix: "I", age: time.Hour, withStop: true, wantRemediate: true},
-		{name: "fresh incremental without stop timestamp", backupType: "incr", suffix: "I", age: time.Hour, wantRemediate: true},
+		{name: "fresh differential with stop timestamp", backupType: "diff", suffix: "D", age: time.Hour, withStop: true, wantRecent: true},
+		{name: "fresh differential without stop timestamp", backupType: "diff", suffix: "D", age: time.Hour, wantRecent: true},
+		{name: "fresh incremental with stop timestamp", backupType: "incr", suffix: "I", age: time.Hour, withStop: true, wantRecent: true},
+		{name: "fresh incremental without stop timestamp", backupType: "incr", suffix: "I", age: time.Hour, wantRecent: true},
 		{name: "stale differential", backupType: "diff", suffix: "D", age: 48 * time.Hour, withStop: true},
 		{name: "incomplete differential", backupType: "diff", suffix: "D", age: time.Hour, withStop: true, incomplete: true},
 	} {
@@ -122,7 +120,7 @@ func TestReconcileDataPlaneBackupHealthGatesQuarantine(t *testing.T) {
 					backuphealth.ConditionHealthy,
 				)
 				wantStatus, wantReason := metav1.ConditionFalse, "BackupStale"
-				if tc.wantRemediate {
+				if tc.wantRecent {
 					wantStatus, wantReason = metav1.ConditionTrue, "BackupRecent"
 				}
 				if condition == nil || condition.Status != wantStatus ||
@@ -148,10 +146,8 @@ func TestReconcileDataPlaneBackupHealthGatesQuarantine(t *testing.T) {
 					)
 				}
 
-				// On the first pass the gate must still block deletion, because no
-				// previous backup-health observation exists. Only the second pass
-				// may act, and only when the completed backup is recent.
-				wantExists := pass == 1 || !tc.wantRemediate
+				// Backup health is not evidence that the pod cannot be promoted.
+				wantExists := true
 				if got := exists(
 					t,
 					r,
@@ -195,36 +191,8 @@ func TestReconcileDataPlaneBackupHealthGatesQuarantine(t *testing.T) {
 	}
 }
 
-// verdictAtDelete records the BackupHealthy condition stored when the first
-// PersistentVolumeClaim is deleted, which is what a quarantine remediation
-// acted on as far as anyone reading the Shard can tell.
-type verdictAtDelete struct {
-	client.Client
-	shard   client.ObjectKey
-	deleted bool
-	stored  *metav1.Condition
-}
-
-func (v *verdictAtDelete) Delete(
-	ctx context.Context,
-	obj client.Object,
-	opts ...client.DeleteOption,
-) error {
-	if _, ok := obj.(*corev1.PersistentVolumeClaim); ok && !v.deleted {
-		v.deleted = true
-		s := &multigresv1alpha1.Shard{}
-		if err := v.Get(ctx, v.shard, s); err != nil {
-			return err
-		}
-		v.stored = meta.FindStatusCondition(s.Status.Conditions, backuphealth.ConditionHealthy)
-	}
-	return v.Client.Delete(ctx, obj, opts...)
-}
-
-// A Shard whose BackupHealthy verdict is still held by the main status
-// manager, as an operator that wrote it with the rest of the status left it,
-// keeps that verdict stored through the pass that hands it to the backup
-// manager, so a quarantine remediation acting on it acts on what is stored.
+// A quarantined replica retains its data during the field-ownership handoff
+// even when the stored legacy verdict says a recent backup is available.
 func TestReconcileDataPlaneQuarantineSeesStoredLegacyVerdict(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	shard := qrShard()
@@ -287,14 +255,13 @@ func TestReconcileDataPlaneQuarantineSeesStoredLegacyVerdict(t *testing.T) {
 	require.True(t, ownership.Owns(shard, ownership.ManagerShard,
 		ownership.ConditionPath(backuphealth.ConditionHealthy)))
 
-	spy := &verdictAtDelete{Client: c, shard: client.ObjectKeyFromObject(shard)}
-	r.Client = spy
 	_, err := r.reconcileDataPlane(t.Context(), shard, renderedConfig{})
 	require.NoError(t, err)
-
-	require.True(t, spy.deleted, "the quarantined replica is remediated on a True verdict")
-	require.NotNil(t, spy.stored, "the verdict quarantine acted on is stored")
-	require.Equal(t, metav1.ConditionTrue, spy.stored.Status)
+	require.True(t, exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(badPod)))
+	require.True(
+		t,
+		exists(t, r, &corev1.PersistentVolumeClaim{}, client.ObjectKeyFromObject(badPVC)),
+	)
 	stored := &multigresv1alpha1.Shard{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(shard), stored))
 	require.True(t, ownership.Owns(stored, ownership.ManagerShardBackup,

@@ -381,6 +381,24 @@ type ShardStatus struct {
 	// +optional
 	PodRoles map[string]string `json:"podRoles,omitempty"`
 
+	// QuarantinedPods lists pod names with a quarantined lifecycle, independent of their routing roles.
+	// +optional
+	// +listType=set
+	QuarantinedPods []string `json:"quarantinedPods,omitempty"`
+
+	// QuarantineHeldPods maps a retained Pod name to its UID. Clearing lifecycle
+	// does not release that incarnation for automated deletion.
+	// +optional
+	QuarantineHeldPods map[string]string `json:"quarantineHeldPods,omitempty"`
+
+	// CurrentTopology is the last operator-configured and verified topology.
+	// +optional
+	CurrentTopology *ShardTopologyObservation `json:"currentTopology,omitempty"`
+
+	// PreviousTopology is the trusted configuration and identity before a cutover.
+	// +optional
+	PreviousTopology *ShardTopologyObservation `json:"previousTopology,omitempty"`
+
 	// PodPostures maps pod names to postgres states observed via Status RPC.
 	// +optional
 	PodPostures map[string]string `json:"podPostures,omitempty"`
@@ -388,6 +406,12 @@ type ShardStatus struct {
 	// ReadyReplicas is the total number of ready pods across all pools in this shard.
 	// +optional
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+}
+
+// ShardTopologyObservation identifies an operator-configured topology and its backend.
+type ShardTopologyObservation struct {
+	Ref     GlobalTopoServerRef `json:"ref"`
+	StoreID string              `json:"storeID"`
 }
 
 // ============================================================================

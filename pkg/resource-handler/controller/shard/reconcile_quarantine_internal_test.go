@@ -2,6 +2,7 @@ package shard
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/multigres/multigres/go/common/topoclient"
 	"github.com/multigres/multigres/go/common/topoclient/memorytopo"
 	clustermetadata "github.com/multigres/multigres/go/pb/clustermetadata"
+	"github.com/stretchr/testify/require"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/data-handler/backuphealth"
@@ -166,202 +168,105 @@ func exists(t *testing.T, r *ShardReconciler, obj client.Object, key client.Obje
 }
 
 func TestReconcileQuarantineRemediation(t *testing.T) {
-	old := time.Now().Add(-1 * time.Hour)
-
-	t.Run("wipes a quarantined replica when pool healthy", func(t *testing.T) {
-		shard := qrShard()
-		markBackupHealthy(shard)
-		badPod := qrPod(shard, 1, old, false) // quarantined replica, old, not ready
-		goodPod := qrPod(shard, 0, old, true) // healthy sibling
-		badPVC := qrPVC(shard, 1)
-		r := qrReconciler(t, shard, badPod, goodPod, badPVC)
-		store := qrStoreWithQuarantined(t, shard, 1)
-
-		acted, err := r.reconcileQuarantineRemediation(context.Background(), store, shard)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !acted {
-			t.Fatal("expected remediation to act on the quarantined pod")
-		}
-		if exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(badPod)) {
-			t.Error("expected quarantined pod to be deleted")
-		}
-		if exists(t, r, &corev1.PersistentVolumeClaim{}, client.ObjectKeyFromObject(badPVC)) {
-			t.Error("expected quarantined pod's data PVC to be deleted (wiped)")
-		}
-		if !exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(goodPod)) {
-			t.Error("healthy sibling pod should be untouched")
-		}
-
-		// The remediation event should carry the topology quarantine reason.
-		rec := r.Recorder.(*record.FakeRecorder)
-		foundReason := false
-		for len(rec.Events) > 0 {
-			if ev := <-rec.Events; strings.Contains(ev, qrReason) {
-				foundReason = true
+	for _, tc := range []struct {
+		name, quarantineReason, wantEvent string
+		quarantined, backupHealthy        bool
+	}{
+		{"cannot fence promotion", qrReason, "needs supervised recovery", true, true},
+		{"missing reason", "", "reason: unspecified", true, true},
+		{"no healthy backup", qrReason, "even with a healthy backup", true, false},
+		{"no quarantine", "", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shard := qrShard()
+			if tc.backupHealthy {
+				markBackupHealthy(shard)
 			}
-		}
-		if !foundReason {
-			t.Errorf("expected a remediation event containing the quarantine reason %q", qrReason)
-		}
-	})
-
-	t.Run("wipes with an empty reason -> event falls back to 'unspecified'", func(t *testing.T) {
-		shard := qrShard()
-		markBackupHealthy(shard)
-		badPod := qrPod(shard, 1, old, false)
-		goodPod := qrPod(shard, 0, old, true)
-		badPVC := qrPVC(shard, 1)
-		r := qrReconciler(t, shard, badPod, goodPod, badPVC)
-		store := qrStoreWithQuarantinedReason(t, shard, "", 1) // no reason recorded
-
-		acted, err := r.reconcileQuarantineRemediation(context.Background(), store, shard)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !acted {
-			t.Fatal("expected remediation to act even without a recorded reason")
-		}
-		if exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(badPod)) {
-			t.Error("expected quarantined pod to be deleted")
-		}
-
-		rec := r.Recorder.(*record.FakeRecorder)
-		foundUnspecified := false
-		for len(rec.Events) > 0 {
-			if ev := <-rec.Events; strings.Contains(ev, "reason: unspecified") {
-				foundUnspecified = true
+			old := time.Now().Add(-time.Hour)
+			pod := qrPod(shard, 1, old, !tc.quarantined)
+			pvc := qrPVC(shard, 1)
+			r := qrReconciler(t, shard, pod, pvc, qrPod(shard, 0, old, true))
+			var quarantined []int
+			if tc.quarantined {
+				quarantined = []int{1}
 			}
-		}
-		if !foundUnspecified {
-			t.Error("expected the event to fall back to 'unspecified' on empty reason")
-		}
-	})
+			store := qrStoreWithQuarantinedReason(t, shard, tc.quarantineReason, quarantined...)
+			if err := r.reconcileQuarantineRemediation(
+				shard,
+				r.reconcilePodRoles(t.Context(), store, shard),
+			); err != nil {
+				t.Fatal(err)
+			}
+			if !exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(pod)) ||
+				!exists(t, r, &corev1.PersistentVolumeClaim{}, client.ObjectKeyFromObject(pvc)) {
+				t.Fatal("quarantine remediation must retain the pod and data PVC")
+			}
+			select {
+			case event := <-r.Recorder.(*record.FakeRecorder).Events:
+				if tc.wantEvent == "" || !strings.Contains(event, tc.wantEvent) {
+					t.Errorf("got %q, want event containing %q", event, tc.wantEvent)
+				}
+			default:
+				if tc.wantEvent != "" {
+					t.Errorf("missing event containing %q", tc.wantEvent)
+				}
+			}
+		})
+	}
+}
 
-	t.Run("defers while a shard pod mounts a PVC being deleted", func(t *testing.T) {
-		shard := qrShard()
-		markBackupHealthy(shard)
-		badPod := qrPod(shard, 1, old, false)
-		goodPod := qrPod(shard, 0, old, true)
-		goodPod.Spec.Volumes = []corev1.Volume{
-			{
-				Name: "backup",
-				VolumeSource: corev1.VolumeSource{
-					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-						ClaimName: "backup-pvc",
-					},
-				},
+// PRIMARY and quarantine can be reported by different cells. Losing one cell
+// does not demote its primary. A later complete replica observation can.
+type quarantineCellRead struct {
+	*disruptionTopo
+	unavailable bool
+}
+
+func (q *quarantineCellRead) GetMultipoolersByCell(
+	ctx context.Context,
+	cell string,
+	opts *topoclient.GetMultipoolersByCellOptions,
+) ([]*topoclient.MultipoolerInfo, error) {
+	if cell == "a" && q.unavailable {
+		return nil, fmt.Errorf("cell unavailable")
+	}
+	return q.disruptionTopo.GetMultipoolersByCell(ctx, cell, opts)
+}
+
+func TestQuarantinePartialPrimaryObservation(t *testing.T) {
+	r, shard, _, _, _ := fourToTwoFixture(t)
+	store, err := r.CreateTopoStore(shard)
+	require.NoError(t, err)
+	topo := &quarantineCellRead{disruptionTopo: store.(*disruptionTopo)}
+	name := BuildPoolPodName(shard, "main", "a", 1)
+	topo.poolers = append(
+		topo.poolers,
+		&topoclient.MultipoolerInfo{Multipooler: &clustermetadata.Multipooler{
+			Id: &clustermetadata.ID{
+				Cell: "b",
+				Name: "overlapping-pooler",
 			},
+			Hostname: name + ".svc.cluster.local",
+			RoutingState: &clustermetadata.RoutingState{
+				Role: clustermetadata.RoutingRole_ROUTING_ROLE_REPLICA,
+			},
+			LifecycleStatus: &clustermetadata.PoolerLifecycle{
+				Status: clustermetadata.PoolerLifecycleStatus_LIFECYCLE_QUARANTINED,
+			},
+		}},
+	)
+	r.reconcilePodRoles(t.Context(), topo, shard)
+	require.Equal(t, "PRIMARY", shard.Status.PodRoles[name])
+	require.Contains(t, shard.Status.QuarantinedPods, name)
+	topo.unavailable = true
+	r.reconcilePodRoles(t.Context(), topo, shard)
+	require.Equal(t, "PRIMARY", shard.Status.PodRoles[name])
+	topo.unavailable = false
+	for _, pooler := range topo.poolers {
+		if pooler.Id.Cell == "a" && pooler.Id.Name == name {
+			pooler.RoutingState.Role = clustermetadata.RoutingRole_ROUTING_ROLE_REPLICA
 		}
-		backup := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
-			Name: "backup-pvc", Namespace: qrNS,
-			Labels:     buildPoolLabelsWithCell(shard, qrPool, qrCell),
-			Finalizers: []string{"kubernetes.io/pvc-protection"},
-		}}
-		badPVC := qrPVC(shard, 1)
-		r := qrReconciler(t, shard, badPod, goodPod, badPVC, backup)
-		if err := r.Delete(context.Background(), backup); err != nil {
-			t.Fatal(err)
-		}
-		store := qrStoreWithQuarantined(t, shard, 1)
-
-		acted, err := r.reconcileQuarantineRemediation(context.Background(), store, shard)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if acted {
-			t.Error("expected no remediation while a mounted PVC is being deleted")
-		}
-		if !exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(badPod)) {
-			t.Error("quarantined pod must not be deleted")
-		}
-		if !exists(t, r, &corev1.PersistentVolumeClaim{}, client.ObjectKeyFromObject(badPVC)) {
-			t.Error("quarantined pod's data PVC must not be wiped")
-		}
-	})
-
-	t.Run("defers when the pod is too young (stale-record guard)", func(t *testing.T) {
-		shard := qrShard()
-		markBackupHealthy(shard)
-		badPod := qrPod(shard, 1, time.Now(), false) // just created
-		goodPod := qrPod(shard, 0, old, true)
-		badPVC := qrPVC(shard, 1)
-		r := qrReconciler(t, shard, badPod, goodPod, badPVC)
-		store := qrStoreWithQuarantined(t, shard, 1)
-
-		acted, err := r.reconcileQuarantineRemediation(context.Background(), store, shard)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if acted {
-			t.Error("expected no action for a too-young pod")
-		}
-		if !exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(badPod)) {
-			t.Error("young quarantined pod must not be deleted yet")
-		}
-		if !exists(t, r, &corev1.PersistentVolumeClaim{}, client.ObjectKeyFromObject(badPVC)) {
-			t.Error("young quarantined pod's PVC must not be deleted yet")
-		}
-	})
-
-	t.Run("defers when another pod in the pool is unhealthy", func(t *testing.T) {
-		shard := qrShard()
-		markBackupHealthy(shard)
-		badPod := qrPod(shard, 1, old, false)  // quarantined
-		sickPod := qrPod(shard, 0, old, false) // non-quarantined but not ready
-		badPVC := qrPVC(shard, 1)
-		r := qrReconciler(t, shard, badPod, sickPod, badPVC)
-		store := qrStoreWithQuarantined(t, shard, 1) // only idx 1 quarantined
-
-		acted, err := r.reconcileQuarantineRemediation(context.Background(), store, shard)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if acted {
-			t.Error("expected no action while another pool pod is unhealthy")
-		}
-		if !exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(badPod)) {
-			t.Error("quarantined pod must not be wiped during a broader outage")
-		}
-	})
-
-	t.Run("defers when no healthy backup exists (never wipe the last copy)", func(t *testing.T) {
-		shard := qrShard() // no backup-health condition => not healthy
-		badPod := qrPod(shard, 1, old, false)
-		goodPod := qrPod(shard, 0, old, true)
-		badPVC := qrPVC(shard, 1)
-		r := qrReconciler(t, shard, badPod, goodPod, badPVC)
-		store := qrStoreWithQuarantined(t, shard, 1)
-
-		acted, err := r.reconcileQuarantineRemediation(context.Background(), store, shard)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if acted {
-			t.Error("expected no action when there is no healthy backup to restore from")
-		}
-		if !exists(t, r, &corev1.Pod{}, client.ObjectKeyFromObject(badPod)) {
-			t.Error("must not delete the pod without a healthy backup")
-		}
-		if !exists(t, r, &corev1.PersistentVolumeClaim{}, client.ObjectKeyFromObject(badPVC)) {
-			t.Error("must not wipe the data PVC without a healthy backup")
-		}
-	})
-
-	t.Run("no quarantined poolers -> no action", func(t *testing.T) {
-		shard := qrShard()
-		p0 := qrPod(shard, 0, old, true)
-		p1 := qrPod(shard, 1, old, true)
-		r := qrReconciler(t, shard, p0, p1)
-		store := qrStoreWithQuarantined(t, shard) // none quarantined
-
-		acted, err := r.reconcileQuarantineRemediation(context.Background(), store, shard)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if acted {
-			t.Error("expected no action when nothing is quarantined")
-		}
-	})
+	}
+	r.reconcilePodRoles(t.Context(), topo, shard)
+	require.Equal(t, "QUARANTINED", shard.Status.PodRoles[name])
 }

@@ -208,10 +208,20 @@ The drain state machine coordinates pod removal within the shard controller. The
 
 When choosing which pod to remove during scale-down:
 
-1. **Strongly disfavor the primary (score penalty −1000).** The pod role is read from `shard.Status.PodRoles`, which the shard controller populates by reading etcd topology. The primary is never the *preferred* target, but it is **not hard-excluded**: if the primary is the only extra pod remaining (e.g. after all replicas have already been removed), it can still be selected to avoid deadlocking the scale-down. Rolling updates handle the primary separately via `handleRollingUpdates` (replicas first, primary last with switchover).
-2. **Prefer non-ready pods.** Pods that are already failing are better candidates.
-3. **Among ready non-primary pods, select the highest index.** This makes order deterministic and predictable.
-4. **If no suitable pod is found, defer.** Requeue and try again.
+1. **Exclude quarantined Pods and Pods retained for their observed quarantine.** Clearing lifecycle does not release the same Pod UID. Supervised recovery can retire the held Pod after verifying that it cannot serve writes or be promoted.
+2. **Prefer non-primary, non-ready candidates.** A non-quarantined extra primary can still be selected as on main. The controller does not claim it is waiting for a handoff in this path.
+3. **Among equally eligible Pods, select the highest index.** If no eligible candidate remains, retain the Pods and claims.
+
+### Quarantine checks during topology migration
+
+Shard status records the last verified operator-configured topology and its predecessor, including the etcd cluster ID and TLS Secret references. An old Pod can match a recorded source but never supplies the address or credentials for a connection. If the source is not in recorded history, the operator retains the Pod and claim and reports `QuarantineTopologyClearance=False`, reason `SourceUnverified`.
+
+After fencing the old topology against both writes and promotions, an authorized operator can attest that a missing-history source no longer needs to be consulted. Set the Shard annotation `multigres.com/supervised-topology-clearance` to the exact value in the condition message: `<shard generation> <old endpoint> <old root path>`. The annotation does not authorize a connection to that endpoint. It is bound to the current Shard generation and cannot override a known quarantine hold. `QuarantineTopologyClearance=True`, reason `SupervisedClearance`, records acceptance. Remove the annotation after the cutover. If the known source cannot be reached, restore its trusted endpoint for observation or retire its Pods under supervision.
+
+### Risk: topology and Kubernetes are separate systems
+
+Final cleanup reads lifecycle as late as possible and conditions Pod deletes on UID and resourceVersion. A first quarantine or promotion can still happen in topology after that read without changing the Pod resourceVersion. This residual race also exists on main. Closing it requires a promotion-side fence in Multigres that remains held through the destructive write.
+
 
 ### Safety Guarantees
 
@@ -408,7 +418,7 @@ Metrics are emitted per pool via `monitoring.SetShardPoolReplicas()`. A `PoolEmp
 | **Etcd topology cleanup** | `UnregisterMultiPooler` called during drain flow; stale entries removed on pod termination |
 | **Topology registration & pruning** | Cell and database registration centralized in MultigresCluster controller; stale entries pruned when `topologyPruning.enabled` (default) |
 | **Backup health reporting** | Shard controller calls `GetBackups` RPC, sets `BackupHealthy` condition and `LastBackupTime` status |
-| **QUARANTINED pod handling** | QUARANTINED pods (postgres cannot start) are remediated in place: the operator deletes the pod, wipes its data PVC, and re-bootstraps from backup at the same index |
+| **QUARANTINED pod handling** | A quarantine lifecycle observation emits a warning. The operator retains the pod and data PVC because quarantine does not fence promotion. |
 | **Shard-wide drain serialization** | Planned drains check all persisted drain/termination state across reconciles and wait for data-plane recovery before the next removal |
 | **Two-cell maintenance surge** | Creates and verifies temporary same-cell capacity before disrupting the final ready member of a two-cell cross-cell shard |
 | **Scale-down health gate** | Drains deferred when either the current pool or another shard pool/cell has non-ready pods |
@@ -561,7 +571,7 @@ Through the shard controller:
 | Scale-up (new replicas) | Create PVC + Pod, multigres handles the rest |
 | Scale-down | Drain state machine with standby removal + etcd unregistration |
 | Rolling update | Spec-hash detection, ordered recreation |
-| QUARANTINED pod handling | Detects QUARANTINED role from etcd, remediates in place (delete pod + wipe data PVC + re-bootstrap from backup) |
+| QUARANTINED pod handling | Observes the quarantine lifecycle independently of routing role and reports it without deleting the pod or data PVC. |
 | Backup health reporting | Calls `GetBackups` RPC, sets `BackupHealthy` condition |
 | PVC lifecycle | Direct creation/deletion per policy |
 | Certificate provisioning | `pkg/cert` for pgBackRest TLS |

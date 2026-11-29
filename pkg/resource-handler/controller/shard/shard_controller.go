@@ -86,6 +86,7 @@ type ShardReconciler struct {
 	LitePodPriorityClassName string
 	PoolerClients            poolerclient.Resolver
 	CreateTopoStore          func(*multigresv1alpha1.Shard) (topoclient.Store, error)
+	ReadTopologyStoreID      func(context.Context, string, multigresv1alpha1.GlobalTopoServerRef) (string, error)
 	// Clock overrides time.Now for recordNotConverged's elapsed-time math.
 	// Nil in production; tests inject it to drive the readiness backoff
 	// deterministically.
@@ -533,7 +534,13 @@ func (r *ShardReconciler) Reconcile(
 	result, err = r.reconcileDataPlane(dataPlaneCtx, shard, renderedCfg)
 	if err == nil && !shard.Status.PoolsReady &&
 		(result.RequeueAfter == 0 || result.RequeueAfter > stuckPodsRefreshInterval) {
-		result.RequeueAfter = stuckPodsRefreshInterval
+		manualWait, checkErr := r.quarantineOnlyPoolWait(dataPlaneCtx, shard)
+		if checkErr != nil {
+			return ctrl.Result{}, checkErr
+		}
+		if !manualWait {
+			result.RequeueAfter = stuckPodsRefreshInterval
+		}
 	}
 	if err != nil || result.RequeueAfter > 0 {
 		return result, err
