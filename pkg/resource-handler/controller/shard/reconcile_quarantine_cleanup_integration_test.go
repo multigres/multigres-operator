@@ -407,7 +407,8 @@ func testQuarantineHoldsDesiredRolloutCleanup(t *testing.T, scenario string) {
 		pass()
 		condition := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate")
 		require.NotNil(t, condition)
-		require.NotEqual(t, "PodsUpToDate", condition.Reason)
+		require.Equal(t, "PodsDrifted", condition.Reason)
+		require.Contains(t, condition.Message, "2 pods need update")
 	}
 
 	claim := &corev1.PersistentVolumeClaim{}
@@ -557,6 +558,11 @@ func TestPrimaryOnlyScaleDownPreservesMainCleanup(t *testing.T) {
 	pool.ReplicasPerCell = ptr.To(int32(1))
 	shard.Spec.Pools[qrPool] = pool
 	require.NoError(t, c.Update(ctx, shard))
+	pass()
+	before := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate")
+	if before != nil {
+		require.NotContains(t, before.Message, "waiting for primary handoff")
+	}
 	p := &corev1.Pod{}
 	require.NoError(t, c.Get(ctx, podKey(target), p))
 	p.Annotations[metadata.AnnotationDrainState] = metadata.DrainStateReadyForDeletion
