@@ -28,7 +28,7 @@ test('builder notification remains after current publication with the full sourc
   assert.match(main.split('\n  update-current-release:\n')[1], /^    needs: run$/m);
 });
 
-test('promotion preserves immutable tags and rejects registry errors and stale rolling builds', t => {
+test('promotion preserves immutable tags and rejects registry errors and skips rolling aliases for stale builds', t => {
   const digest = `sha256:${'a'.repeat(64)}`;
   const sha = '1'.repeat(40);
   for (const [existing, error, ref, current, ok] of [
@@ -40,7 +40,7 @@ test('promotion preserves immutable tags and rejects registry errors and stale r
     ['', 'host not found', 'refs/tags/v1.2.3', sha, false],
     ['', 'not-found', 'refs/tags/v1.2.3', sha, true],
     ['', 'manifest unknown', 'refs/heads/main', sha, true],
-    ['', 'manifest unknown', 'refs/heads/main', 'docs-only-commit', false],
+    ['', 'manifest unknown', 'refs/heads/main', 'docs-only-commit', true],
   ]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-promotion-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -64,8 +64,10 @@ fi
     });
     assert.equal(result.status === 0, ok, `${existing} ${error} ${ref}: ${result.stderr}`);
     const tags = fs.readFileSync(log, 'utf8');
-    if (!ok && current !== 'docs-only-commit') assert.equal(tags, '');
-    assert.equal(tags.includes('--tag example.test/operator:latest'), ok && ref === 'refs/heads/main');
+    if (!ok) assert.equal(tags, '');
+    // A stale main build passes and pushes the SHA tag, but it moves no rolling alias.
+    assert.equal(tags.includes('--tag example.test/operator:latest'), ok && ref === 'refs/heads/main' && current === sha);
+    if (current !== sha) assert.match(result.stdout, /::notice::main is at docs-only-commit/);
     if (ok) {
       assert.ok(tags.includes(`--tag example.test/operator:${sha} example.test/operator@${digest}`));
       assert.equal(tags.includes('--tag example.test/operator:v1.2.3 '), ref === 'refs/tags/v1.2.3');
@@ -206,7 +208,7 @@ test('manifests are published once per tag, signed, and aliased only from a curr
     ['stable release', 'refs/tags/v1.2.3', '', 'manifest unknown', sha, true],
     ['re-run of a published tag', 'refs/heads/main', digest, '', sha, true],
     ['registry error', 'refs/heads/main', '', 'unauthorized', sha, false],
-    ['stale main build', 'refs/heads/main', '', 'not found', 'newer-commit', false],
+    ['stale main build', 'refs/heads/main', '', 'not found', 'newer-commit', true],
   ]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-manifests-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -250,7 +252,8 @@ if [ "$1" = push ]; then touch "$LOG.pushed"; fi
     assert.equal(calls.includes(`push ${repository}:${tag} `), !existing, name);
     assert.ok(calls.includes(`cosign sign --yes ${repository}@${digest}`), name);
     const aliased = calls.includes(`tag ${repository}@${digest} current latest`);
-    assert.equal(aliased, ok && ref === 'refs/heads/main', name);
+    assert.equal(aliased, ok && ref === 'refs/heads/main' && current === sha, name);
+    if (current !== sha) assert.match(result.stdout, /::notice::main is at newer-commit/, name);
     if (!existing && ok) {
       assert.ok(calls.includes('--artifact-type application/vnd.multigres.operator.manifests.v1'), name);
       assert.ok(calls.includes(`--annotation org.opencontainers.image.revision=${sha}`), name);
