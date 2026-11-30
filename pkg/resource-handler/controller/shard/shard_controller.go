@@ -653,7 +653,7 @@ func (r *ShardReconciler) publishRolloutCondition(
 	_, err := r.applyPartialStatus(
 		ctx,
 		live,
-		backupStatus{Conditions: []metav1.Condition{*condition}},
+		partialStatus{Conditions: []metav1.Condition{*condition}},
 		manager,
 		live.ResourceVersion,
 	)

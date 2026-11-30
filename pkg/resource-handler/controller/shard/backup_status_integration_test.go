@@ -111,11 +111,6 @@ func TestBackupStatus(t *testing.T) {
 		return cond.ObservedGeneration
 	}
 
-	// A pass starting from a cached Shard older than the verdict the previous
-	// pass wrote must not put the older verdict back: were it to, the next
-	// pass would write the newer one again, and BackupHealthy's
-	// observedGeneration would alternate between two generations for as long
-	// as the cache lagged.
 	t.Run("stale snapshot cannot change an unchanged rollout timestamp", func(t *testing.T) {
 		get := newShard(t, "rollout-timestamp")
 		ctx := t.Context()
@@ -126,7 +121,7 @@ func TestBackupStatus(t *testing.T) {
 			_, err := r.applyPartialStatus(
 				ctx,
 				shard,
-				backupStatus{Conditions: []metav1.Condition{cond}},
+				partialStatus{Conditions: []metav1.Condition{cond}},
 				ownership.ManagerShardRollout,
 				"",
 			)
@@ -165,6 +160,11 @@ func TestBackupStatus(t *testing.T) {
 		require.True(t, want.LastTransitionTime.Equal(&got.LastTransitionTime))
 	})
 
+	// A pass starting from a cached Shard older than the verdict the previous
+	// pass wrote must not put the older verdict back: were it to, the next
+	// pass would write the newer one again, and BackupHealthy's
+	// observedGeneration would alternate between two generations for as long
+	// as the cache lagged.
 	t.Run("a stale snapshot keeps the newer verdict", func(t *testing.T) {
 		ctx := t.Context()
 		get := newShard(t, "stale-after")
