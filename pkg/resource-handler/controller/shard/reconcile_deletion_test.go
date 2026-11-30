@@ -1066,6 +1066,8 @@ func TestShardDeletionLifecycle_ForgetsMetrics(t *testing.T) {
 		const name = "lifecycle-gone"
 		t.Cleanup(func() { monitoring.ForgetShard(name, "default") })
 		setAllShardGauges("test-cluster", name, "default")
+		monitoring.ReplaceDeletionWaits(name, "default", monitoring.WaitKindPod,
+			[]monitoring.DeletionWait{{Cluster: "test-cluster", Name: "pod-0", Since: time.Now()}})
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newShard(name)).Build()
 		r := &ShardReconciler{
@@ -1085,6 +1087,9 @@ func TestShardDeletionLifecycle_ForgetsMetrics(t *testing.T) {
 		reconcile(r, name) // the delete event's reconcile sees NotFound
 		if got := shardGaugeFamilies(t, name, "default"); len(got) != 0 {
 			t.Errorf("expected no series after shard deletion, still present in %v", got)
+		}
+		if got := podWaits(t, name); len(got) != 0 {
+			t.Errorf("expected no pod drain waits after shard deletion, got %v", got)
 		}
 	})
 

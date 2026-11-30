@@ -5,12 +5,14 @@ package tablegroup_test
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -264,6 +266,123 @@ func TestTableGroup_PendingDeletionAnnotationAloneEnqueues(t *testing.T) {
 					"annotation-only update; the For predicate dropped the event and "+
 					"nothing else re-enqueued the TableGroup: %v",
 				childName, waitCtx.Err(),
+			)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// TestTableGroup_OverdueOrphanShardBlocksDeletion asserts that an orphan Shard
+// stamped pending-deletion longer ago than handshake.EscalationTimeout, which
+// never reports ReadyForDeletion because no Shard controller runs here, makes
+// the TableGroup report DeletionBlocked.
+func TestTableGroup_OverdueOrphanShardBlocksDeletion(t *testing.T) {
+	t.Parallel()
+
+	globalTopo := multigresv1alpha1.GlobalTopoServerRef{
+		Address:        "etcd-client:2379",
+		RootPath:       "/multigres/global",
+		Implementation: "etcd",
+	}
+	images := multigresv1alpha1.ShardImages{
+		Multiorch:   "orch:latest",
+		Multipooler: "pooler:latest",
+		Postgres:    "postgres:15",
+	}
+
+	scheme := runtime.NewScheme()
+	_ = multigresv1alpha1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+
+	mgr := testutil.SetUpEnvtestManager(t, scheme,
+		testutil.WithCRDPaths("../../../../config/crd/bases"),
+	)
+	if err := (&tablegroup.TableGroupReconciler{
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
+		Recorder: mgr.GetEventRecorderFor("tablegroup-controller"),
+	}).SetupWithManager(mgr, controller.Options{SkipNameValidation: ptr.To(true)}); err != nil {
+		t.Fatal(err)
+	}
+	k8sClient := mgr.GetClient()
+	ctx := t.Context()
+
+	const (
+		clusterName = "overdue-orphan-cluster"
+		dbName      = "db1"
+		tgName      = "tg1"
+		namespace   = "default"
+	)
+
+	orphan := &multigresv1alpha1.Shard{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "overdue-orphan-shard",
+			Namespace: namespace,
+			Labels: map[string]string{
+				"multigres.com/cluster":    clusterName,
+				"multigres.com/database":   dbName,
+				"multigres.com/tablegroup": tgName,
+			},
+			Annotations: map[string]string{
+				multigresv1alpha1.AnnotationPendingDeletion: time.Now().
+					Add(-20 * time.Minute).UTC().Format(time.RFC3339),
+			},
+		},
+		Spec: multigresv1alpha1.ShardSpec{
+			DatabaseName:     dbName,
+			TableGroupName:   tgName,
+			ShardName:        "retired",
+			GlobalTopoServer: globalTopo,
+			Images:           images,
+			Multiorch: multigresv1alpha1.MultiorchSpec{
+				StatelessSpec: multigresv1alpha1.StatelessSpec{Replicas: ptr.To(int32(1))},
+			},
+			Pools: map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec{},
+		},
+	}
+	setTestShardPostgresPasswordSecretRef(orphan)
+	if err := k8sClient.Create(ctx, orphan); err != nil {
+		t.Fatal(err)
+	}
+
+	tg := &multigresv1alpha1.TableGroup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "tg-overdue-orphan",
+			Namespace: namespace,
+			Labels:    map[string]string{"multigres.com/cluster": clusterName},
+		},
+		Spec: multigresv1alpha1.TableGroupSpec{
+			DatabaseName:     dbName,
+			TableGroupName:   tgName,
+			GlobalTopoServer: globalTopo,
+			Images:           images,
+			Shards:           []multigresv1alpha1.ShardResolvedSpec{},
+		},
+	}
+	setTestPostgresPasswordSecretRef(tg)
+	if err := k8sClient.Create(ctx, tg); err != nil {
+		t.Fatal(err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for {
+		var got multigresv1alpha1.TableGroup
+		if err := k8sClient.Get(waitCtx, client.ObjectKeyFromObject(tg), &got); err == nil {
+			c := meta.FindStatusCondition(
+				got.Status.Conditions, multigresv1alpha1.ConditionDeletionBlocked,
+			)
+			if c != nil && c.Status == metav1.ConditionTrue &&
+				strings.Contains(c.Message, "Shard "+orphan.Name) {
+				return
+			}
+		}
+		select {
+		case <-waitCtx.Done():
+			t.Fatalf(
+				"TableGroup never reported DeletionBlocked for %s: %v",
+				orphan.Name, waitCtx.Err(),
 			)
 		case <-time.After(200 * time.Millisecond):
 		}
