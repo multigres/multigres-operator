@@ -358,8 +358,11 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             # A queued/stale main run must not move rolling aliases backwards.
             current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-            test "$current" = "$GITHUB_SHA"
-            docker buildx imagetools create --tag "$IMAGE:current" --tag "$IMAGE:latest" "$IMAGE@$EXPECTED_DIGEST"
+            if [ "$current" = "$GITHUB_SHA" ]; then
+              docker buildx imagetools create --tag "$IMAGE:current" --tag "$IMAGE:latest" "$IMAGE@$EXPECTED_DIGEST"
+            else
+              echo "::notice::main is at $current, not $GITHUB_SHA. Skipping the current and latest image aliases."
+            fi
           fi
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
         if: ${{ !inputs.dry-run }}
@@ -411,6 +414,9 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             # A queued/stale main run must not move rolling aliases backwards.
             current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-            test "$current" = "$GITHUB_SHA"
-            oras tag "$manifests@$digest" current latest
+            if [ "$current" = "$GITHUB_SHA" ]; then
+              oras tag "$manifests@$digest" current latest
+            else
+              echo "::notice::main is at $current, not $GITHUB_SHA. Skipping the current and latest manifest aliases."
+            fi
           fi
