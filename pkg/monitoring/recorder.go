@@ -1,7 +1,9 @@
 package monitoring
 
 import (
+	"maps"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -28,6 +30,91 @@ func ForgetCluster(name, namespace string) {
 	match := map[string]string{"cluster": name, "namespace": namespace}
 	clusterCellsTotal.DeletePartialMatch(match)
 	clusterShardsTotal.DeletePartialMatch(match)
+
+	deletionWaitsMu.Lock()
+	defer deletionWaitsMu.Unlock()
+	deletionWaitStart.DeletePartialMatch(match)
+	for scope, children := range deletionWaitChildren {
+		if scope.namespace != namespace {
+			continue
+		}
+		maps.DeleteFunc(children, func(child deletionWaitChild, _ struct{}) bool {
+			return child.cluster == name
+		})
+		if len(children) == 0 {
+			delete(deletionWaitChildren, scope)
+		}
+	}
+}
+
+// WaitKind is the kind of child in a deletion wait.
+type WaitKind string
+
+const (
+	WaitKindCell       WaitKind = "Cell"
+	WaitKindTableGroup WaitKind = "TableGroup"
+	WaitKindShard      WaitKind = "Shard"
+	WaitKindPod        WaitKind = "Pod"
+)
+
+// DeletionWait is one child its parent is waiting on before deleting it.
+type DeletionWait struct {
+	Cluster string
+	Name    string
+	Since   time.Time
+}
+
+type deletionWaitScope struct {
+	parent, namespace string
+	kind              WaitKind
+}
+
+type deletionWaitChild struct {
+	cluster, name string
+}
+
+var (
+	deletionWaitsMu      sync.Mutex
+	deletionWaitChildren = make(map[deletionWaitScope]map[deletionWaitChild]struct{})
+)
+
+// ReplaceDeletionWaits publishes the start of every wait parent has on
+// children of kind, and drops that scope's series for waits that ended.
+// Waits with a zero Since are skipped.
+func ReplaceDeletionWaits(parent, namespace string, kind WaitKind, waits []DeletionWait) {
+	scope := deletionWaitScope{parent: parent, namespace: namespace, kind: kind}
+	current := make(map[deletionWaitChild]struct{}, len(waits))
+	deletionWaitsMu.Lock()
+	defer deletionWaitsMu.Unlock()
+	for _, w := range waits {
+		if w.Since.IsZero() {
+			continue
+		}
+		current[deletionWaitChild{cluster: w.Cluster, name: w.Name}] = struct{}{}
+		deletionWaitStart.WithLabelValues(w.Cluster, namespace, parent, string(kind), w.Name).
+			Set(float64(w.Since.Unix()))
+	}
+	for child := range deletionWaitChildren[scope] {
+		if _, stillWaiting := current[child]; !stillWaiting {
+			deletionWaitStart.DeleteLabelValues(
+				child.cluster,
+				namespace,
+				parent,
+				string(kind),
+				child.name,
+			)
+		}
+	}
+	if len(current) == 0 {
+		delete(deletionWaitChildren, scope)
+		return
+	}
+	deletionWaitChildren[scope] = current
+}
+
+// ForgetTableGroup deletes the Shard waits a deleted TableGroup published.
+func ForgetTableGroup(name, namespace string) {
+	ReplaceDeletionWaits(name, namespace, WaitKindShard, nil)
 }
 
 // SetCellGatewayReplicas sets the desired and ready gateway replica gauges for a Cell.
@@ -139,4 +226,5 @@ func ForgetShard(shard, namespace string) {
 	shardPostureInconsistent.DeletePartialMatch(match)
 	shardHasPrimary.DeletePartialMatch(match)
 	poolPodsStuck.DeletePartialMatch(match)
+	ReplaceDeletionWaits(shard, namespace, WaitKindPod, nil)
 }

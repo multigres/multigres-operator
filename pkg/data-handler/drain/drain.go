@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	// DrainTimeout is the maximum time a pod can remain in a drain state.
+	// DrainTimeout is the age at which the state machine can force a drain to end.
 	DrainTimeout = 5 * time.Minute
 )
 
@@ -31,37 +32,50 @@ func ExecuteDrainStateMachine(
 ) (bool, error) {
 	logger := log.FromContext(ctx)
 
-	state := pod.Annotations[metadata.AnnotationDrainState]
-	if state == "" || state == metadata.DrainStateReadyForDeletion {
+	if !inFlight(pod) {
 		return false, nil
 	}
-
+	state := pod.Annotations[metadata.AnnotationDrainState]
 	clusterName := shard.Labels[metadata.LabelMultigresCluster]
 
-	// Use AnnotationDrainRequestedAt if available, otherwise fall back to DeletionTimestamp.
-	var drainStart time.Time
-	if reqAtStr := pod.Annotations[metadata.AnnotationDrainRequestedAt]; reqAtStr != "" {
-		if reqAt, err := time.Parse(time.RFC3339, reqAtStr); err == nil {
-			drainStart = reqAt
-		} else {
-			logger.Error(
-				err,
-				"Malformed drain-requested-at annotation, using current time as fallback",
-				"pod",
-				pod.Name,
-				"value",
-				reqAtStr,
-			)
-			drainStart = time.Now()
+	started, err := drainStart(pod)
+	if err != nil {
+		logger.Error(err, "Malformed drain-requested-at annotation", "pod", pod.Name,
+			"value", pod.Annotations[metadata.AnnotationDrainRequestedAt])
+	}
+	if !started.IsZero() && time.Since(started) > DrainTimeout {
+		if err := patchDrainState(
+			ctx,
+			k8sClient,
+			pod,
+			metadata.DrainStateReadyForDeletion,
+		); err != nil {
+			if apierrors.IsConflict(err) {
+				return true, nil
+			}
+			return false, err
 		}
-	}
-	if drainStart.IsZero() && !pod.DeletionTimestamp.IsZero() {
-		drainStart = pod.DeletionTimestamp.Time
-	}
-
-	if !drainStart.IsZero() && time.Since(drainStart) > DrainTimeout {
-		logger.Info("Drain timed out; marking pod ready for deletion", "pod", pod.Name)
-		return UpdateDrainState(ctx, k8sClient, pod, metadata.DrainStateReadyForDeletion)
+		logger.Info(
+			"Drain timed out; marked pod ready for deletion",
+			"pod",
+			pod.Name,
+			"state",
+			state,
+		)
+		monitoring.IncrementDrainOperations(clusterName, shard.Name, "timeout")
+		if recorder != nil {
+			recorder.Eventf(
+				shard,
+				"Warning",
+				"DrainTimeout",
+				"Pod %s did not finish draining within %s (state %s, requested %s); forced ready-for-deletion",
+				pod.Name,
+				DrainTimeout,
+				state,
+				started.UTC().Format(time.RFC3339),
+			)
+		}
+		return true, nil
 	}
 
 	switch state {
@@ -89,6 +103,46 @@ func ExecuteDrainStateMachine(
 	return false, nil
 }
 
+func inFlight(pod *corev1.Pod) bool {
+	state := pod.Annotations[metadata.AnnotationDrainState]
+	return state != "" && state != metadata.DrainStateReadyForDeletion
+}
+
+func drainStart(pod *corev1.Pod) (time.Time, error) {
+	if stamp := pod.Annotations[metadata.AnnotationDrainRequestedAt]; stamp != "" {
+		started, err := time.Parse(time.RFC3339, stamp)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if !started.IsZero() {
+			return started, nil
+		}
+	}
+	if !pod.DeletionTimestamp.IsZero() {
+		return pod.DeletionTimestamp.Time, nil
+	}
+	return time.Time{}, nil
+}
+
+// Waits is the Shard-as-parent view of its pods: one DeletionWait per
+// in-flight drain with a known start.
+func Waits(shard *multigresv1alpha1.Shard, pods []corev1.Pod) []monitoring.DeletionWait {
+	var waits []monitoring.DeletionWait
+	for i := range pods {
+		if !inFlight(&pods[i]) {
+			continue
+		}
+		if started, _ := drainStart(&pods[i]); !started.IsZero() {
+			waits = append(waits, monitoring.DeletionWait{
+				Cluster: shard.Labels[metadata.LabelMultigresCluster],
+				Name:    pods[i].Name,
+				Since:   started,
+			})
+		}
+	}
+	return waits
+}
+
 // UpdateDrainState patches a pod's drain state annotation.
 func UpdateDrainState(
 	ctx context.Context,
@@ -96,13 +150,28 @@ func UpdateDrainState(
 	pod *corev1.Pod,
 	newState string,
 ) (bool, error) {
-	patch := client.MergeFromWithOptions(pod.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	if pod.Annotations == nil {
-		pod.Annotations = make(map[string]string)
+	err := patchDrainState(ctx, k8sClient, pod, newState)
+	return err == nil, err
+}
+
+func patchDrainState(
+	ctx context.Context,
+	k8sClient client.Client,
+	pod *corev1.Pod,
+	newState string,
+) error {
+	updated := pod.DeepCopy()
+	if updated.Annotations == nil {
+		updated.Annotations = make(map[string]string)
 	}
-	pod.Annotations[metadata.AnnotationDrainState] = newState
-	if err := k8sClient.Patch(ctx, pod, patch); err != nil {
-		return false, fmt.Errorf("updating pod drain state to %s: %w", newState, err)
+	updated.Annotations[metadata.AnnotationDrainState] = newState
+	if err := k8sClient.Patch(
+		ctx,
+		updated,
+		client.MergeFromWithOptions(pod, client.MergeFromWithOptimisticLock{}),
+	); err != nil {
+		return fmt.Errorf("updating pod drain state to %s: %w", newState, err)
 	}
-	return true, nil
+	*pod = *updated
+	return nil
 }

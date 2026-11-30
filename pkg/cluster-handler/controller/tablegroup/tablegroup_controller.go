@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/cluster-handler/handshake"
 	"github.com/multigres/multigres-operator/pkg/features"
 	"github.com/multigres/multigres-operator/pkg/monitoring"
 	"github.com/multigres/multigres-operator/pkg/ownership"
@@ -89,8 +90,8 @@ func (r *TableGroupReconciler) Reconcile(
 		stepHandlePendingDeletion,
 		stepShortCircuitDeletion,
 		stepListChildShards,
-		stepApplyDesiredShards,
-		stepReconcileUndesired,
+		observeDeletionWaitsOnError(stepApplyDesiredShards),
+		observeDeletionWaitsOnError(stepReconcileUndesired),
 		stepComputeStatus,
 		stepPatchStatus,
 		stepRequeueIfPending,
@@ -148,7 +149,8 @@ func (r *TableGroupReconciler) pendingDeletionReader() client.Reader {
 }
 
 // handlePendingDeletion propagates PendingDeletion to all child Shards and sets
-// ReadyForDeletion on this TableGroup once every child reports ready. This
+// ReadyForDeletion on this TableGroup once every child reports ready. It
+// applies status every pass so DeletionBlocked reaches the server. This
 // early-return path lists children itself because the normal child snapshot has
 // not been read yet.
 func (r *TableGroupReconciler) handlePendingDeletion(
@@ -173,6 +175,7 @@ func (r *TableGroupReconciler) handlePendingDeletion(
 
 		if s.Annotations[multigresv1alpha1.AnnotationPendingDeletion] == "" {
 			if err := r.setShardPendingDeletion(ctx, s); err != nil {
+				r.publishDeletionWaitsOnError(ctx, client.ObjectKeyFromObject(tg), shards.Items)
 				return ctrl.Result{}, fmt.Errorf(
 					"failed to set PendingDeletion on shard '%s': %w", s.Name, err)
 			}
@@ -190,37 +193,27 @@ func (r *TableGroupReconciler) handlePendingDeletion(
 		}
 	}
 
+	escalation := handshake.Judge(
+		tg, &tg.Status.Conditions, time.Now(), handshake.Shards(shards.Items),
+	)
+	if allReady {
+		meta.SetStatusCondition(&tg.Status.Conditions, metav1.Condition{
+			Type:               multigresv1alpha1.ConditionReadyForDeletion,
+			Status:             metav1.ConditionTrue,
+			Reason:             "AllShardsReady",
+			Message:            "All child Shards are ready for deletion",
+			ObservedGeneration: tg.Generation,
+		})
+	}
+	if err := r.applyStatus(ctx, tg); err != nil {
+		return ctrl.Result{}, fmt.Errorf(
+			"failed to apply TableGroup status during pending deletion: %w", err)
+	}
+	escalation.Announce(r.Recorder)
+
 	if !allReady {
 		l.V(1).Info("Waiting for child Shards to be ready for deletion")
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-	}
-
-	meta.SetStatusCondition(&tg.Status.Conditions, metav1.Condition{
-		Type:               multigresv1alpha1.ConditionReadyForDeletion,
-		Status:             metav1.ConditionTrue,
-		Reason:             "AllShardsReady",
-		Message:            "All child Shards are ready for deletion",
-		ObservedGeneration: tg.Generation,
-	})
-
-	patchObj := &multigresv1alpha1.TableGroup{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: multigresv1alpha1.GroupVersion.String(),
-			Kind:       "TableGroup",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      tg.Name,
-			Namespace: tg.Namespace,
-		},
-		Status: tg.Status,
-	}
-	if err := ownership.ApplyStatus(
-		ctx,
-		r.Client,
-		patchObj,
-		ownership.ManagerTableGroup,
-	); err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to set ReadyForDeletion on TableGroup: %w", err)
 	}
 
 	r.Recorder.Eventf(tg, "Normal", "ReadyForDeletion",
@@ -234,13 +227,17 @@ func (r *TableGroupReconciler) setShardPendingDeletion(
 	ctx context.Context,
 	s *multigresv1alpha1.Shard,
 ) error {
-	patch := client.MergeFrom(s.DeepCopy())
-	if s.Annotations == nil {
-		s.Annotations = make(map[string]string)
+	updated := s.DeepCopy()
+	if updated.Annotations == nil {
+		updated.Annotations = make(map[string]string)
 	}
-	s.Annotations[multigresv1alpha1.AnnotationPendingDeletion] = metav1.Now().
+	updated.Annotations[multigresv1alpha1.AnnotationPendingDeletion] = metav1.Now().
 		UTC().Format(time.RFC3339)
-	return r.Patch(ctx, s, patch)
+	if err := r.Patch(ctx, updated, client.MergeFrom(s)); err != nil {
+		return err
+	}
+	*s = *updated
+	return nil
 }
 
 // childShardSelector returns the List options for child Shards belonging to the

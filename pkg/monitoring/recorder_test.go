@@ -2,6 +2,7 @@ package monitoring
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"regexp"
 	"strings"
@@ -69,7 +70,17 @@ func TestForgetCluster(t *testing.T) {
 		clusterInfo.Reset()
 		clusterCellsTotal.Reset()
 		clusterShardsTotal.Reset()
+		resetDeletionWaitMetrics()
 	})
+	since := time.Unix(1_700_000_000, 0)
+	for _, cluster := range []string{"gone", "kept"} {
+		ReplaceDeletionWaits(cluster, "default", WaitKindCell,
+			[]DeletionWait{{Cluster: cluster, Name: "zone-b", Since: since}})
+		ReplaceDeletionWaits(cluster+"-db-tg", "default", WaitKindShard,
+			[]DeletionWait{{Cluster: cluster, Name: cluster + "-shard-1", Since: since}})
+		ReplaceDeletionWaits(cluster+"-shard-0", "default", WaitKindPod,
+			[]DeletionWait{{Cluster: cluster, Name: "pod-0", Since: since}})
+	}
 
 	SetClusterInfo("gone", "default", "Progressing", "distributed", true)
 	SetClusterTopology("gone", "default", 3, 6)
@@ -88,6 +99,146 @@ func TestForgetCluster(t *testing.T) {
 	}
 	if val := gaugeValue(t, clusterInfo, "kept", "default", "Healthy", "true", "lite"); val != 1 {
 		t.Errorf("expected kept cluster's clusterInfo to be 1, got %f", val)
+	}
+	for _, l := range collectLabels(t, deletionWaitStart) {
+		if l["cluster"] != "kept" {
+			t.Errorf("deletion wait %v survived ForgetCluster", l)
+		}
+	}
+	if n := len(collectLabels(t, deletionWaitStart)); n != 3 {
+		t.Errorf("expected the kept cluster's 3 deletion waits to remain, got %d", n)
+	}
+}
+
+func TestReplaceDeletionWaits(t *testing.T) {
+	t.Cleanup(resetDeletionWaitMetrics)
+	first := time.Unix(1_700_000_000, 0)
+	second := first.Add(time.Minute)
+
+	ReplaceDeletionWaits("cluster-1", "default", WaitKindCell, []DeletionWait{
+		{Cluster: "cluster-1", Name: "zone-a", Since: first},
+		{Cluster: "cluster-1", Name: "zone-b", Since: second},
+		{Cluster: "cluster-1", Name: "unreadable"},
+	})
+	ReplaceDeletionWaits("cluster-1", "default", WaitKindTableGroup, []DeletionWait{
+		{Cluster: "cluster-1", Name: "db-tg", Since: first},
+	})
+	ReplaceDeletionWaits("cluster-1", "other", WaitKindCell, []DeletionWait{
+		{Cluster: "cluster-1", Name: "zone-a", Since: first},
+	})
+
+	if v := gaugeValue(
+		t,
+		deletionWaitStart,
+		"cluster-1",
+		"default",
+		"cluster-1",
+		"Cell",
+		"zone-b",
+	); v != float64(
+		second.Unix(),
+	) {
+		t.Errorf("zone-b start = %v, want %d", v, second.Unix())
+	}
+	if n := len(collectLabels(t, deletionWaitStart)); n != 4 {
+		t.Fatalf("expected 4 series with the zero-Since wait skipped, got %d", n)
+	}
+
+	ReplaceDeletionWaits("cluster-1", "default", WaitKindCell, []DeletionWait{
+		{Cluster: "cluster-1", Name: "zone-b", Since: second},
+	})
+	got := map[string]bool{}
+	for _, l := range collectLabels(t, deletionWaitStart) {
+		got[l["namespace"]+"/"+l["kind"]+"/"+l["name"]] = true
+	}
+	want := map[string]bool{
+		"default/Cell/zone-b":      true,
+		"default/TableGroup/db-tg": true,
+		"other/Cell/zone-a":        true,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("series after replace = %v, want %v", got, want)
+	}
+
+	ReplaceDeletionWaits("cluster-1", "default", WaitKindCell, nil)
+	if n := len(collectLabels(t, deletionWaitStart)); n != 2 {
+		t.Errorf("expected an empty replace to drop the Cell scope, got %d series", n)
+	}
+}
+
+func TestReplaceDeletionWaitsKeepsLiveSeries(t *testing.T) {
+	t.Cleanup(resetDeletionWaitMetrics)
+	waits := []DeletionWait{{Cluster: "c", Name: "zone-a", Since: time.Unix(1_700_000_000, 0)}}
+	ReplaceDeletionWaits("c", "default", WaitKindCell, waits)
+	start := deletionWaitStart.WithLabelValues("c", "default", "c", "Cell", "zone-a")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			ReplaceDeletionWaits("c", "default", WaitKindCell, waits)
+		}
+	}()
+	var missing bool
+	for range 100 {
+		if len(collectLabels(t, deletionWaitStart)) != 1 {
+			missing = true
+			break
+		}
+	}
+	<-done
+	if missing ||
+		deletionWaitStart.WithLabelValues("c", "default", "c", "Cell", "zone-a") != start {
+		t.Fatal("an unchanged wait was removed during refresh")
+	}
+}
+
+func TestForgetTableGroup(t *testing.T) {
+	t.Cleanup(resetDeletionWaitMetrics)
+	since := time.Unix(1_700_000_000, 0)
+	ReplaceDeletionWaits("db-tg", "default", WaitKindShard,
+		[]DeletionWait{{Cluster: "c", Name: "db-tg-shard-1", Since: since}})
+	ReplaceDeletionWaits("db-tg", "other", WaitKindShard,
+		[]DeletionWait{{Cluster: "c", Name: "db-tg-shard-1", Since: since}})
+	ReplaceDeletionWaits("c", "default", WaitKindTableGroup,
+		[]DeletionWait{{Cluster: "c", Name: "db-tg", Since: since}})
+
+	ForgetTableGroup("db-tg", "default")
+
+	labels := collectLabels(t, deletionWaitStart)
+	if len(labels) != 2 {
+		t.Fatalf("expected 2 series left, got %v", labels)
+	}
+	for _, l := range labels {
+		if l["parent"] == "db-tg" && l["namespace"] == "default" {
+			t.Errorf("series %v survived ForgetTableGroup", l)
+		}
+	}
+}
+
+func TestForgetShardDropsPodWaits(t *testing.T) {
+	t.Cleanup(resetDeletionWaitMetrics)
+	since := time.Unix(1_700_000_000, 0)
+	ReplaceDeletionWaits("shard-1", "default", WaitKindPod,
+		[]DeletionWait{{Cluster: "c", Name: "pod-0", Since: since}})
+	ReplaceDeletionWaits("shard-2", "default", WaitKindPod,
+		[]DeletionWait{{Cluster: "c", Name: "pod-0", Since: since}})
+	ReplaceDeletionWaits("tg", "default", WaitKindShard,
+		[]DeletionWait{{Cluster: "c", Name: "shard-1", Since: since}})
+
+	ForgetShard("shard-1", "default")
+
+	labels := collectLabels(t, deletionWaitStart)
+	if len(labels) != 2 {
+		t.Fatalf(
+			"expected shard-2's pod wait and the TableGroup's shard wait to remain, got %v",
+			labels,
+		)
+	}
+	for _, l := range labels {
+		if l["parent"] == "shard-1" {
+			t.Errorf("pod wait %v survived ForgetShard", l)
+		}
 	}
 }
 
@@ -420,6 +571,13 @@ func TestForgetShardCoversAllShardGauges(t *testing.T) {
 	if found < 6 {
 		t.Fatalf("expected to find at least 6 per-shard gauges in metrics.go, found %d", found)
 	}
+}
+
+func resetDeletionWaitMetrics() {
+	deletionWaitsMu.Lock()
+	defer deletionWaitsMu.Unlock()
+	clear(deletionWaitChildren)
+	deletionWaitStart.Reset()
 }
 
 func collectLabels(t *testing.T, vec *prometheus.GaugeVec) []map[string]string {

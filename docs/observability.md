@@ -31,6 +31,19 @@ The operator exposes two classes of metrics:
 | `multigres_operator_last_backup_age_seconds` | Gauge | `cluster`, `shard`, `namespace` | Age of most recent completed backup (seconds) |
 | `multigres_operator_drain_operations_total` | Counter | `cluster`, `shard`, `result` | Total graceful pod drain operations |
 | `multigres_operator_rolling_update_in_progress` | Gauge | `cluster`, `shard`, `pool`, `cell`, `namespace` | Whether a rolling update is in progress for a pool |
+| `multigres_operator_deletion_wait_start_timestamp_seconds` | Gauge | `cluster`, `namespace`, `parent`, `kind`, `name` | Unix start time of a pending child retirement or an active pool-pod drain. The series is removed when the wait ends |
+
+### Stuck graceful deletions
+
+The `MultigresCluster` reports pending deletion waits for its Cells and TableGroups. The TableGroup reports them for its Shards. Each wait starts when the child is marked `PendingDeletion` and ends when it reports `ReadyForDeletion`, the mark is cleared, or Kubernetes deletion begins. After 15 minutes, the parent sets `DeletionBlocked=True` and emits a Warning event. The condition clears when no child remains overdue.
+
+The same gauge tracks in-flight pool-pod drains with a known start time, including during topology outages. To get wait age in seconds for a project, filter by its namespace:
+
+```promql
+sort_desc(time() - multigres_operator_deletion_wait_start_timestamp_seconds{namespace="<project-namespace>"})
+```
+
+When the drain state machine successfully forces a Pod to `ready-for-deletion` after a five-minute timeout, the operator records a Warning `DrainTimeout` event on the Shard and increments `multigres_operator_drain_operations_total{result="timeout"}` once. The Pod becomes eligible for cleanup.
 
 ## Alerts
 
