@@ -220,7 +220,7 @@ func (r *ShardReconciler) wipeQuarantinedPod(
 		pod.Name, reason)
 
 	// Delete the pod first so the data PVC can be released.
-	if err := r.Delete(ctx, pod); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.deleteObservedPod(ctx, pod); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete quarantined pod %s: %w", pod.Name, err)
 	}
 

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
@@ -147,4 +149,37 @@ func testObjects(
 		},
 	}
 	return shard, pod, fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard, pod).Build()
+}
+
+func TestDrainAdvanceDoesNotMarkReplacementPod(t *testing.T) {
+	_, old, c := testObjects(t, metadata.DrainStateAcknowledged)
+	ctx := t.Context()
+	if err := c.Delete(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	replacement := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: old.Name, Namespace: old.Namespace, UID: "replacement",
+	}}
+	if err := c.Create(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := drain.UpdateDrainState(
+		ctx,
+		c,
+		old,
+		metadata.DrainStateReadyForDeletion,
+	); !apierrors.IsConflict(
+		err,
+	) {
+		t.Fatalf("advance against a new UID: want conflict, got %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(replacement), replacement); err != nil {
+		t.Fatal(err)
+	}
+	if replacement.Annotations[metadata.AnnotationDrainState] != "" {
+		t.Fatal("advance marked the replacement for deletion")
+	}
 }

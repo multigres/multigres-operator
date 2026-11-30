@@ -469,7 +469,7 @@ func (r *ShardReconciler) Reconcile(
 		}
 	}()
 	var rollingBefore *metav1.Condition
-	if c := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate"); c != nil {
+	if c := meta.FindStatusCondition(shard.Status.Conditions, rollingUpdateCondition); c != nil {
 		rollingBefore = c.DeepCopy()
 	}
 	{
@@ -610,16 +610,54 @@ func (r *ShardReconciler) reconcileDisruption(
 	if rollout.blocked != "" && !rollout.blockedAgain {
 		r.recordDisruptionBlocked(shard, rollout.blocked)
 	}
-	after := meta.FindStatusCondition(shard.Status.Conditions, "RollingUpdate")
-	if after == nil || (before != nil && *after == *before) {
+	after := meta.FindStatusCondition(shard.Status.Conditions, rollingUpdateCondition)
+	if after == nil || ownership.SkipUnchanged(ctx, r.Client, shard, ownership.ManagerShardRollout,
+		ownership.ConditionPath(rollingUpdateCondition), before != nil && *after == *before) {
 		return walkErr
 	}
-	// The data plane phase published the status before the walk decided.
-	if err := r.patchStatus(ctx, shard, shard.Status.Phase); err != nil {
+	if err := r.publishRolloutCondition(ctx, shard, after); err != nil {
 		monitoring.RecordSpanError(span, err)
 		return stderrors.Join(walkErr, fmt.Errorf("publish the RollingUpdate condition: %w", err))
 	}
 	return walkErr
+}
+
+// publishRolloutCondition takes transition time from the stored verdict, not
+// the informer snapshot used to make the decision. Only suspected changes
+// reach this read; a caught-up reconcile with the same verdict skips it.
+func (r *ShardReconciler) publishRolloutCondition(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+	condition *metav1.Condition,
+) error {
+	live := &multigresv1alpha1.Shard{}
+	if err := r.disruptionReader().Get(ctx, client.ObjectKeyFromObject(shard), live); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if live.UID != shard.UID || live.Generation != shard.Generation {
+		// The replacement object or new spec already has a watch event.
+		return nil
+	}
+	const manager = ownership.ManagerShardRollout
+	current := meta.FindStatusCondition(live.Status.Conditions, rollingUpdateCondition)
+	if current != nil && current.Status == condition.Status {
+		// SetStatusCondition keeps transition time across reason/message edits.
+		condition.LastTransitionTime = current.LastTransitionTime
+	} else {
+		condition.LastTransitionTime = metav1.NewTime(time.Now().Truncate(time.Second))
+	}
+	if current != nil && *current == *condition &&
+		ownership.Owns(live, manager, ownership.ConditionPath(rollingUpdateCondition)) {
+		return nil
+	}
+	_, err := r.applyPartialStatus(
+		ctx,
+		live,
+		partialStatus{Conditions: []metav1.Condition{*condition}},
+		manager,
+		live.ResourceVersion,
+	)
+	return err
 }
 
 // reconcilePool creates or updates the Pods, PVCs and headless Service for a pool.
@@ -866,6 +904,8 @@ func (r *ShardReconciler) SetupWithManagerReconciler(
 		WithOptions(controllerOpts).
 		Complete(reconciler)
 }
+
+const rollingUpdateCondition = "RollingUpdate"
 
 // finishRollingUpdateCondition sets the RollingUpdate condition from what
 // every pool/cell noted this pass. before is the condition as the pass began.

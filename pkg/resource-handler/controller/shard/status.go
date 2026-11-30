@@ -141,21 +141,22 @@ func (r *ShardReconciler) patchStatus(
 	shard *multigresv1alpha1.Shard,
 	oldPhase multigresv1alpha1.Phase,
 ) error {
-	if err := r.adoptBackupStatus(ctx, shard); err != nil {
+	if err := r.adoptIndependentStatus(ctx, shard); err != nil {
 		return err
 	}
 	// Filter conditions for the SSA patch. Each condition type must belong to
 	// exactly one SSA field manager. The backup verdict and the last backup's
-	// time and type belong to applyBackupStatus and are never carried here,
+	// time and type belong to applyBackupStatus. The rollout decision belongs
+	// to reconcileDisruption. These fields are never carried here,
 	// whatever manager the cached Shard shows holding them: this apply runs
-	// from the cached Shard, which can predate the backup managers' latest
+	// from the cached Shard, which can predate the independent managers' latest
 	// write, and carrying its copy would put an older verdict back. On a Shard
-	// an earlier operator wrote, adoptBackupStatus has handed them to the
-	// backup managers first, so leaving them out here removes nothing.
+	// an earlier operator wrote, adoptIndependentStatus has handed them to the
+	// independent managers first, so leaving them out here removes nothing.
 	var patchConditions []metav1.Condition
 	for i := range shard.Status.Conditions {
 		switch shard.Status.Conditions[i].Type {
-		case conditionStorageClassValid, backuphealth.ConditionHealthy:
+		case conditionStorageClassValid, backuphealth.ConditionHealthy, rollingUpdateCondition:
 			continue
 		}
 		patchConditions = append(patchConditions, shard.Status.Conditions[i])
@@ -514,39 +515,37 @@ func (r *ShardReconciler) setConditions(
 	meta.SetStatusCondition(&shard.Status.Conditions, availableCondition)
 }
 
-// adoptBackupStatus hands the backup fields an earlier operator wrote with the
-// rest of the status, under ManagerShard, to ManagerShardBackup and
-// ManagerShardLastBackup before patchStatus stops carrying them: the
-// BackupHealthy condition and the last backup's time and type. Leaving them
-// out first would remove them while this pass still acts on the verdict in
-// memory, quarantine among them, and on a Shard whose backups cannot be
-// listed, or which has no primary to list them from, nothing would write them
-// again. It writes the values the pass holds, which are the stored ones unless
-// the pass has already replaced the verdict, as it does with Unknown when no
-// pooler client can be built, and then writes the same value itself.
+// adoptIndependentStatus hands fields an earlier operator wrote under
+// ManagerShard to their independent managers before patchStatus stops carrying
+// them: BackupHealthy to ManagerShardBackup, the last backup's time and type
+// to ManagerShardLastBackup, and RollingUpdate to ManagerShardRollout. Leaving
+// them out first would remove them until their managers next write them. A
+// backup verdict may not be rewritten at all on a Shard whose backups cannot
+// be listed or which has no primary. The handoff uses the values the pass
+// holds, including a backup verdict already replaced with Unknown if no pooler
+// client could be built.
 //
 // Each apply carries the cached Shard's resourceVersion as a precondition. A
 // snapshot older than what is stored, which may predate a newer verdict
-// already written under the backup manager, is refused with a conflict rather
+// already written under an independent manager, is refused with a conflict rather
 // than put back, and the pass is retried from a newer one. The Shard in memory
 // then takes the resourceVersion and managedFields the last apply returned: a
 // pass writes status more than once from the one Shard it read, and a later
 // write must see the fields already handed off, not hand them off again on a
 // snapshot this apply made stale.
-func (r *ShardReconciler) adoptBackupStatus(
+func (r *ShardReconciler) adoptIndependentStatus(
 	ctx context.Context,
 	shard *multigresv1alpha1.Shard,
 ) error {
 	rv := shard.ResourceVersion
-	// A field is handed off while the main manager holds it and the backup
-	// manager does not: an apply of the same value shares ownership, so once
-	// the backup manager holds it the main apply leaving it out removes
-	// nothing.
+	// Hand off a field only while the main manager holds it and the
+	// independent manager does not. Applying the same value shares ownership,
+	// so the next main apply can leave it out without removing it.
 	unadopted := func(path, manager string) bool {
 		return ownership.Owns(shard, ownership.ManagerShard, path) &&
 			!ownership.Owns(shard, manager, path)
 	}
-	var verdict backupStatus
+	var verdict partialStatus
 	if c := meta.FindStatusCondition(
 		shard.Status.Conditions,
 		backuphealth.ConditionHealthy,
@@ -556,7 +555,7 @@ func (r *ShardReconciler) adoptBackupStatus(
 	) {
 		verdict.Conditions = []metav1.Condition{*c}
 	}
-	var last backupStatus
+	var last partialStatus
 	if shard.Status.LastBackupTime != nil &&
 		unadopted(".status.lastBackupTime", ownership.ManagerShardLastBackup) {
 		last.LastBackupTime = shard.Status.LastBackupTime
@@ -565,16 +564,25 @@ func (r *ShardReconciler) adoptBackupStatus(
 		unadopted(".status.lastBackupType", ownership.ManagerShardLastBackup) {
 		last.LastBackupType = shard.Status.LastBackupType
 	}
+	var rollout partialStatus
+	if c := meta.FindStatusCondition(shard.Status.Conditions, rollingUpdateCondition); c != nil &&
+		unadopted(ownership.ConditionPath(rollingUpdateCondition), ownership.ManagerShardRollout) {
+		rollout.Conditions = []metav1.Condition{*c}
+	}
 	for _, a := range []struct {
-		fields  backupStatus
+		fields  partialStatus
 		manager string
-	}{{verdict, ownership.ManagerShardBackup}, {last, ownership.ManagerShardLastBackup}} {
+	}{
+		{verdict, ownership.ManagerShardBackup},
+		{last, ownership.ManagerShardLastBackup},
+		{rollout, ownership.ManagerShardRollout},
+	} {
 		if a.fields.empty() {
 			continue
 		}
 		applied, err := r.applyPartialStatus(ctx, shard, a.fields, a.manager, rv)
 		if err != nil {
-			return fmt.Errorf("adopt backup status under %s: %w", a.manager, err)
+			return fmt.Errorf("adopt status under %s: %w", a.manager, err)
 		}
 		rv = applied.GetResourceVersion()
 		shard.ResourceVersion = rv
@@ -598,7 +606,7 @@ func (r *ShardReconciler) applyBackupStatus(
 	shard *multigresv1alpha1.Shard,
 	observed bool,
 ) error {
-	var verdict backupStatus
+	var verdict partialStatus
 	if c := meta.FindStatusCondition(
 		shard.Status.Conditions,
 		backuphealth.ConditionHealthy,
@@ -613,7 +621,7 @@ func (r *ShardReconciler) applyBackupStatus(
 	if !observed {
 		return nil
 	}
-	last := backupStatus{
+	last := partialStatus{
 		LastBackupTime: shard.Status.LastBackupTime,
 		LastBackupType: shard.Status.LastBackupType,
 	}
@@ -625,16 +633,16 @@ func (r *ShardReconciler) applyBackupStatus(
 	return nil
 }
 
-// backupStatus is the part of a Shard's status the backup managers apply. A
-// typed ShardStatus would also send orchReady and poolsReady, which encode
+// partialStatus carries only the fields an independent status manager applies.
+// A typed ShardStatus would also send orchReady and poolsReady, which encode
 // even when false, and claim them for those managers.
-type backupStatus struct {
+type partialStatus struct {
 	Conditions     []metav1.Condition `json:"conditions,omitempty"`
 	LastBackupTime *metav1.Time       `json:"lastBackupTime,omitempty"`
 	LastBackupType string             `json:"lastBackupType,omitempty"`
 }
 
-func (b backupStatus) empty() bool {
+func (b partialStatus) empty() bool {
 	return len(b.Conditions) == 0 && b.LastBackupTime == nil && b.LastBackupType == ""
 }
 
@@ -646,7 +654,7 @@ func (b backupStatus) empty() bool {
 func (r *ShardReconciler) applyPartialStatus(
 	ctx context.Context,
 	shard *multigresv1alpha1.Shard,
-	fields backupStatus,
+	fields partialStatus,
 	manager, resourceVersion string,
 ) (*unstructured.Unstructured, error) {
 	st, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&fields)
