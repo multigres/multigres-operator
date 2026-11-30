@@ -9,6 +9,7 @@ import (
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/resolver"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -341,6 +342,44 @@ func TestReconcileCells_CancelsPendingDeletionOfRestoredCell(t *testing.T) {
 		}
 		if got.Annotations["example.com/unrelated"] != "kept" {
 			t.Errorf("unrelated annotation lost: %v", got.Annotations)
+		}
+	})
+
+	t.Run("clears DeletionBlocked once the cancel lands", func(t *testing.T) {
+		cluster := cluster.DeepCopy()
+		cell := stampedCell(nil)
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(cluster, cell).WithStatusSubresource(cluster).Build()
+		recorder := record.NewFakeRecorder(10)
+		r := &MultigresClusterReconciler{Client: c, Scheme: scheme, Recorder: recorder}
+		blocked := func() bool {
+			t.Helper()
+			if err := r.updateStatus(context.Background(), cluster); err != nil {
+				t.Fatal(err)
+			}
+			got := &multigresv1alpha1.MultigresCluster{}
+			if err := c.Get(
+				context.Background(),
+				client.ObjectKeyFromObject(cluster),
+				got,
+			); err != nil {
+				t.Fatal(err)
+			}
+			return meta.IsStatusConditionTrue(
+				got.Status.Conditions, multigresv1alpha1.ConditionDeletionBlocked)
+		}
+		if !blocked() {
+			t.Fatal("setup: an overdue stamped Cell should block deletion")
+		}
+
+		if _, err := r.reconcileCells(
+			context.Background(), cluster, resolver.NewResolver(c, "default"),
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		if blocked() {
+			t.Error("DeletionBlocked kept after the Cell's pending deletion was cancelled")
 		}
 	})
 

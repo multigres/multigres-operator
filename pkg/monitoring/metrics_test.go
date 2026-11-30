@@ -82,6 +82,11 @@ func TestGaugeLabels(t *testing.T) {
 			wantLabels: []string{"cluster", "shard", "pool", "cell", "namespace"},
 		},
 		{
+			name:       "deletionWaitStart",
+			collector:  deletionWaitStart,
+			wantLabels: []string{"cluster", "namespace", "parent", "kind", "name"},
+		},
+		{
 			name:       "toposerverReplicas",
 			collector:  toposerverReplicas,
 			wantLabels: []string{"name", "namespace", "state"},
