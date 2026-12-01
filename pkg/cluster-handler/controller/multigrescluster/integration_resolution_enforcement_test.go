@@ -401,7 +401,7 @@ func TestMultigresCluster_ResolutionLogic(t *testing.T) {
 				PostgresSuperuser: "postgres",
 			},
 		}
-		setTestTableGroupPostgresPasswordSecretRef(wantTG)
+		setExpectedTableGroupDefaults(wantTG)
 
 		if err := watcher.WaitForMatch(wantTG); err != nil {
 			t.Errorf("List replacement failed: %v", err)
@@ -711,7 +711,7 @@ func TestMultigresCluster_TemplateOverrides(t *testing.T) {
 			PostgresSuperuser: "postgres",
 		},
 	}
-	setTestTableGroupPostgresPasswordSecretRef(wantTG)
+	setExpectedTableGroupDefaults(wantTG)
 
 	if err := watcher.WaitForMatch(wantTG); err != nil {
 		t.Errorf("Template override validation failed: %v", err)

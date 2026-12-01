@@ -44,7 +44,7 @@ func startTableGroupController(t *testing.T) client.Client {
 		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorderFor("tablegroup-controller"),
 	}).SetupWithManager(mgr, controller.Options{SkipNameValidation: new(true)}))
-	return mgr.GetClient()
+	return testutil.SetUpClient(t, mgr.GetConfig(), scheme)
 }
 
 // createTableGroup creates a TableGroup named tg-<cluster> holding one shard.
@@ -161,9 +161,10 @@ func TestEmptyResourcesBlocksReachShard(t *testing.T) {
 		},
 		Pools: map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec{
 			"primary": {
-				Type:            "readWrite",
-				ReplicasPerCell: new(int32(1)),
-				Cells:           []multigresv1alpha1.CellName{"zone-a"},
+				Type:                "readWrite",
+				PgBackRestResources: testutil.PopulatedResources(),
+				ReplicasPerCell:     new(int32(1)),
+				Cells:               []multigresv1alpha1.CellName{"zone-a"},
 				Postgres: multigresv1alpha1.ContainerConfig{
 					Resources: testutil.PopulatedResources(),
 				},
@@ -193,6 +194,7 @@ func TestEmptyResourcesBlocksReachShard(t *testing.T) {
 		{"spec", "shards", 0, "multiorch", "resources"},
 		{"spec", "shards", 0, "pools", "primary", "postgres", "resources"},
 		{"spec", "shards", 0, "pools", "primary", "multipooler", "resources"},
+		{"spec", "shards", 0, "pools", "primary", "pgbackrestResources"},
 		{"spec", "shards", 0, "pools", "replica", "postgres", "resources"},
 		{"spec", "shards", 0, "pools", "replica", "multipooler", "resources"},
 	}
@@ -208,6 +210,7 @@ func TestEmptyResourcesBlocksReachShard(t *testing.T) {
 					spec.Multiorch.Resources,
 					spec.Pools["primary"].Postgres.Resources,
 					spec.Pools["primary"].Multipooler.Resources,
+					spec.Pools["primary"].PgBackRestResources,
 					spec.Pools["replica"].Postgres.Resources,
 					spec.Pools["replica"].Multipooler.Resources,
 				} {

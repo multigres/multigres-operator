@@ -30,6 +30,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/stretchr/testify/require"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/data-handler/posture"
@@ -277,7 +278,7 @@ func TestReconcile_InvalidScheme(t *testing.T) {
 						Namespace: "default",
 					},
 					Spec: multigresv1alpha1.ShardSpec{
-						Backup: &multigresv1alpha1.BackupConfig{
+						SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 							Type:       multigresv1alpha1.BackupTypeFilesystem,
 							Filesystem: &multigresv1alpha1.FilesystemBackupConfig{},
 						},
@@ -1738,6 +1739,9 @@ func TestReconcilePgBackRestCerts(t *testing.T) {
 				Labels: map[string]string{metadata.LabelMultigresCluster: "test-cluster"},
 			},
 			Spec: multigresv1alpha1.ShardSpec{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
+					Type: multigresv1alpha1.BackupTypeFilesystem,
+				},
 				Backup: &multigresv1alpha1.BackupConfig{
 					PgBackRestTLS: &multigresv1alpha1.PgBackRestTLSConfig{
 						SecretName: "missing-secret",
@@ -1755,12 +1759,7 @@ func TestReconcilePgBackRestCerts(t *testing.T) {
 		}
 
 		err := r.reconcilePgBackRestCerts(context.Background(), shard)
-		if err == nil {
-			t.Error("expected error for missing secret")
-		}
-		if !strings.Contains(err.Error(), "not found") {
-			t.Errorf("expected 'not found' error, got: %v", err)
-		}
+		require.ErrorContains(t, err, `"missing-secret" not found`)
 	})
 
 	t.Run("user-provided secret missing required key returns error", func(t *testing.T) {
@@ -1841,7 +1840,7 @@ func TestReconcileBackupCipherSecret(t *testing.T) {
 		shard := &multigresv1alpha1.Shard{
 			ObjectMeta: metav1.ObjectMeta{Name: "test-shard", Namespace: "default"},
 			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 					Type: multigresv1alpha1.BackupTypeFilesystem,
 				},
 			},
@@ -1919,6 +1918,9 @@ func TestReconcileBackupCipherSecret(t *testing.T) {
 				Labels: map[string]string{metadata.LabelMultigresCluster: "test-cluster"},
 			},
 			Spec: multigresv1alpha1.ShardSpec{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
+					Type: multigresv1alpha1.BackupTypeFilesystem,
+				},
 				Backup: &multigresv1alpha1.BackupConfig{
 					Type: multigresv1alpha1.BackupTypeFilesystem,
 					Encryption: &multigresv1alpha1.BackupEncryptionConfig{
@@ -1937,12 +1939,7 @@ func TestReconcileBackupCipherSecret(t *testing.T) {
 		}
 
 		err := r.reconcileBackupCipherSecret(context.Background(), shard)
-		if err == nil {
-			t.Error("expected error for missing secret")
-		}
-		if !strings.Contains(err.Error(), "not found") {
-			t.Errorf("expected 'not found' error, got: %v", err)
-		}
+		require.ErrorContains(t, err, `"missing-cipher-secret" not found`)
 	})
 
 	t.Run("user-provided secret missing required key returns error", func(t *testing.T) {
@@ -3384,6 +3381,9 @@ func sharedBackupPVCTestShard() *multigresv1alpha1.Shard {
 			DatabaseName:   "db",
 			TableGroupName: "tg",
 			ShardName:      "s1",
+			SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
+				Type: multigresv1alpha1.BackupTypeFilesystem,
+			},
 		},
 	}
 }
@@ -3400,7 +3400,7 @@ func TestReconcileSharedBackupPVC(t *testing.T) {
 				Labels: map[string]string{metadata.LabelMultigresCluster: "test-cluster"},
 			},
 			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 					Type: multigresv1alpha1.BackupTypeS3,
 				},
 			},
@@ -3414,7 +3414,7 @@ func TestReconcileSharedBackupPVC(t *testing.T) {
 		}
 	})
 
-	t.Run("nil backup creates PVC with defaults", func(t *testing.T) {
+	t.Run("propagated filesystem creates PVC with defaults", func(t *testing.T) {
 		shard := sharedBackupPVCTestShard()
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(shard).Build()
@@ -3581,7 +3581,7 @@ func TestBuildSharedBackupPVC_Variants(t *testing.T) {
 				DatabaseName:   "db",
 				TableGroupName: "tg",
 				ShardName:      "s1",
-				Backup: &multigresv1alpha1.BackupConfig{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 					Type: multigresv1alpha1.BackupTypeFilesystem,
 					Filesystem: &multigresv1alpha1.FilesystemBackupConfig{
 						Storage: multigresv1alpha1.StorageSpec{
@@ -3619,7 +3619,7 @@ func TestBuildSharedBackupPVC_Variants(t *testing.T) {
 				DatabaseName:   "db",
 				TableGroupName: "tg",
 				ShardName:      "s1",
-				Backup: &multigresv1alpha1.BackupConfig{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 					Type:       multigresv1alpha1.BackupTypeFilesystem,
 					Filesystem: nil,
 				},
@@ -4113,7 +4113,7 @@ func TestBuildSharedBackupPVC_InvalidStorageSize(t *testing.T) {
 			DatabaseName:   "db",
 			TableGroupName: "tg",
 			ShardName:      "s1",
-			Backup: &multigresv1alpha1.BackupConfig{
+			SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 				Type: multigresv1alpha1.BackupTypeFilesystem,
 				Filesystem: &multigresv1alpha1.FilesystemBackupConfig{
 					Storage: multigresv1alpha1.StorageSpec{
@@ -4602,7 +4602,7 @@ func TestReconcileSharedBackupPVC_BuildErrorAndNilReturn(t *testing.T) {
 				DatabaseName:   "db",
 				TableGroupName: "tg",
 				ShardName:      "s1",
-				Backup: &multigresv1alpha1.BackupConfig{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 					Type: multigresv1alpha1.BackupTypeFilesystem,
 					Filesystem: &multigresv1alpha1.FilesystemBackupConfig{
 						Storage: multigresv1alpha1.StorageSpec{

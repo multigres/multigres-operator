@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/multigres/multigres/go/common/topoclient"
@@ -136,14 +137,20 @@ func (r *MultigresClusterReconciler) reconcileTopology(
 		allCellNames = append(allCellNames, string(c.Name))
 	}
 
-	// Register all databases.
+	// Register all distributed databases with their configured backup locations.
+	var backupProblems []string
 	for _, dbConfig := range cluster.Spec.Databases {
 		// Lite's Shard owns this record because its resolved backup and pool
 		// cells may differ from the cluster-level defaults.
 		if cluster.Spec.Mode == multigresv1alpha1.ModeLite {
 			continue
 		}
-		dbBackup := multigresv1alpha1.MergeBackupConfig(dbConfig.Backup, cluster.Spec.Backup)
+		dbBackup := databaseBackupLocation(cluster, dbConfig)
+		if problem := topo.BackupEndpointProblem(dbBackup); problem != "" {
+			backupProblems = append(backupProblems, fmt.Sprintf(
+				"invalid backup location for database %s: %s", dbConfig.Name, problem,
+			))
+		}
 		if err := topo.RegisterDatabaseFromSpec(
 			topoCtx, store, r.Recorder, cluster, dbConfig, allCellNames, dbBackup,
 			cluster.Spec.DurabilityPolicy,
@@ -154,6 +161,19 @@ func (r *MultigresClusterReconciler) reconcileTopology(
 			return ctrl.Result{}, fmt.Errorf("failed to register database '%s' in topology: %w",
 				dbConfig.Name, err)
 		}
+	}
+
+	if len(backupProblems) > 0 {
+		meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
+			Type: multigresv1alpha1.ConditionTerminalError, Status: metav1.ConditionTrue,
+			Reason: reasonInvalidBackupLocation, Message: strings.Join(backupProblems, "; "),
+			ObservedGeneration: cluster.Generation,
+		})
+	} else {
+		meta.RemoveStatusCondition(
+			&cluster.Status.Conditions,
+			multigresv1alpha1.ConditionTerminalError,
+		)
 	}
 
 	// Prune stale topology entries unless disabled.
@@ -205,6 +225,8 @@ func (r *MultigresClusterReconciler) reconcileTopology(
 // conditionTopologyReady reports whether the operator can reach the topology
 // server with the configured credentials.
 const conditionTopologyReady = "TopologyReady"
+
+const reasonInvalidBackupLocation = "InvalidBackupLocation"
 
 // markTopologyFailed sets Degraded and TopologyReady=False.
 // Status write failures are logged; reconciliation will retry the original error.

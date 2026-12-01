@@ -284,6 +284,9 @@ type ClusterImages struct {
 	MultiadminWeb ImageRef `json:"multiadminWeb,omitempty"`
 	// +optional
 	Postgres ImageRef `json:"postgres,omitempty"`
+	// PgBackRestd pins the sidecar image. If unset it follows the effective multipooler.
+	// +optional
+	PgBackRestd ImageRef `json:"pgbackrestd,omitempty"`
 }
 
 // ImageUpdatePolicy controls when a cluster adopts a changed operator-default
@@ -324,6 +327,10 @@ type ComponentImages struct {
 	MultiadminWeb ImageRef `json:"multiadminWeb,omitempty"`
 	// +optional
 	Postgres ImageRef `json:"postgres,omitempty"`
+	// PgBackRestd is the sidecar image in the effective set. The default
+	// revision tracks the multipooler image, not a separate sidecar image.
+	// +optional
+	PgBackRestd ImageRef `json:"pgbackrestd,omitempty"`
 }
 
 // ImageSource describes how the effective component images were selected.
@@ -607,6 +614,8 @@ type ShardOverrides struct {
 	Multiorch *MultiorchSpec `json:"multiorch,omitempty"`
 
 	// InitdbArgs overrides the template's initdb arguments.
+	// Its --wal-segsize also sets the pgBackRest sidecar WAL segment size on every
+	// reconcile and must not change after initialization.
 	// +optional
 	InitdbArgs InitdbArgs `json:"initdbArgs,omitempty"`
 
@@ -642,7 +651,8 @@ type ShardInlineSpec struct {
 	// InitdbArgs specifies extra arguments passed to initdb during PostgreSQL
 	// data directory initialization (e.g., "--locale-provider=icu --icu-locale=en_US.UTF-8").
 	// Applied uniformly to all pool pods in this shard.
-	// Only takes effect when a pod initializes a new data directory.
+	// Its --wal-segsize also sets the pgBackRest sidecar WAL segment size on every
+	// reconcile and must not change after initialization.
 	// +optional
 	InitdbArgs InitdbArgs `json:"initdbArgs,omitempty"`
 

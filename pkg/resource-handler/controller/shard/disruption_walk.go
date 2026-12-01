@@ -125,8 +125,10 @@ func (r *ShardReconciler) startDisruption(
 				drifted = append(drifted, byCell[cell]...)
 			}
 		}
-		if pod := r.topoStrandedPod(ctx, shard, drifted); pod != nil {
-			return r.drainTopoStranded(ctx, shard, rollout, pods, pod)
+		if !rollout.holdReplacements {
+			if pod := r.topoStrandedPod(ctx, shard, drifted); pod != nil {
+				return r.drainTopoStranded(ctx, shard, rollout, pods, pod)
+			}
 		}
 
 		// A drifted Pod that is not Ready may be the one the new spec
@@ -426,7 +428,7 @@ func readyCandidates(
 		if scaleDown[cell] {
 			extras = append(extras, cellExtras(byCell[cell], request.effectiveReplicas)...)
 		}
-		if !request.rolling {
+		if rollout.holdReplacements || !request.rolling {
 			continue
 		}
 		for _, pod := range byCell[cell] {
@@ -764,6 +766,9 @@ func (r *ShardReconciler) replaceUnreadyDriftedPod(
 		// refusal such as a primary left on an older rule permits no removal
 		// but the primary's own.
 		candidates = append(append(candidates, desired.ready...), desired.primary)
+	}
+	if rollout.holdReplacements {
+		candidates = extras // Only scale-down can remove a pod while held.
 	}
 	// The pods above decide whether this path applies and what it waits for;
 	// only the removable ones may be acted on.

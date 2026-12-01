@@ -213,6 +213,7 @@ func TestMultigresClusterDefaulter_Handle(t *testing.T) {
 														Multipooler: multigresv1alpha1.ContainerConfig{
 															Resources: resolver.DefaultResourcesPooler(),
 														},
+														PgBackRestResources: resolver.DefaultResourcesPgBackRest(),
 													},
 												},
 											},
@@ -512,6 +513,7 @@ func TestMultigresClusterDefaulter_Handle(t *testing.T) {
 													Multipooler: multigresv1alpha1.ContainerConfig{
 														Resources: resolver.DefaultResourcesPooler(),
 													},
+													PgBackRestResources: resolver.DefaultResourcesPgBackRest(),
 												},
 											},
 										},

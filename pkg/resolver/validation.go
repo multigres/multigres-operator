@@ -564,6 +564,12 @@ func (r *Resolver) ValidateClusterLogic(
 					); err != nil {
 						return nil, err
 					}
+					if err := ValidateResourceRequirements(
+						pool.PgBackRestResources,
+						fmt.Sprintf("shard %q pool %q pgbackrest", shard.Name, poolName),
+					); err != nil {
+						return nil, err
+					}
 				}
 
 				// ------------------------------------------------------------------

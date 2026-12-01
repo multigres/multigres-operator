@@ -111,6 +111,7 @@ func TestEmptyResourcesBlocksReachChildren(t *testing.T) {
 											Multipooler: multigresv1alpha1.ContainerConfig{
 												Resources: testutil.PopulatedResources(),
 											},
+											PgBackRestResources: testutil.PopulatedResources(),
 										},
 									},
 								},
@@ -123,6 +124,7 @@ func TestEmptyResourcesBlocksReachChildren(t *testing.T) {
 				"globalTopoServer.etcd": {"spec", "globalTopoServer", "etcd", "resources"},
 				"cell.multigateway":     {"spec", "cells", 0, "spec", "multigateway", "resources"},
 				"shard.multiorch":       appendPath(shardOverrides, "multiorch", "resources"),
+				"shard.pgbackrest":      appendPath(shardOverrides, "pools", "default", "pgbackrestResources"),
 				"shard.postgres": appendPath(shardOverrides,
 					"pools", "default", "postgres", "resources"),
 				"shard.multipooler": appendPath(shardOverrides,
@@ -159,6 +161,7 @@ func TestEmptyResourcesBlocksReachChildren(t *testing.T) {
 					"TableGroup multiorch":   shard.Multiorch.Resources,
 					"TableGroup postgres":    shard.Pools["default"].Postgres.Resources,
 					"TableGroup multipooler": shard.Pools["default"].Multipooler.Resources,
+					"TableGroup pgbackrest":  shard.Pools["default"].PgBackRestResources,
 					"Cell multigateway":      cells.Items[0].Spec.Multigateway.Resources,
 					"TopoServer etcd":        topos.Items[0].Spec.Etcd.Resources,
 				}, nil

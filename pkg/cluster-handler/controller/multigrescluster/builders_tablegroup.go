@@ -58,6 +58,7 @@ func BuildTableGroup(
 				Multiorch:        cluster.Spec.Images.Multiorch,
 				Multipooler:      cluster.Spec.Images.Multipooler,
 				Postgres:         cluster.Spec.Images.Postgres,
+				PgBackRestd:      cluster.Spec.Images.PgBackRestd,
 				ImagePullPolicy:  cluster.Spec.Images.ImagePullPolicy,
 				ImagePullSecrets: cluster.Spec.Images.ImagePullSecrets,
 			},
@@ -73,13 +74,14 @@ func BuildTableGroup(
 				tgCfg.Backup,
 				multigresv1alpha1.MergeBackupConfig(dbCfg.Backup, cluster.Spec.Backup),
 			),
-			CertCommonName:     cluster.Spec.CertCommonName,
-			PostgresProxy:      cluster.Spec.PostgresProxy,
-			InternalTLS:        cluster.Spec.InternalTLS,
-			Observability:      cluster.Spec.Observability,
-			LogLevels:          cluster.Spec.LogLevels,
-			CellTopologyLabels: buildCellTopologyLabels(cluster),
-			TopologyPruning:    cluster.Spec.TopologyPruning,
+			SidecarBackupLocation: databaseBackupLocation(cluster, dbCfg),
+			CertCommonName:        cluster.Spec.CertCommonName,
+			PostgresProxy:         cluster.Spec.PostgresProxy,
+			InternalTLS:           cluster.Spec.InternalTLS,
+			Observability:         cluster.Spec.Observability,
+			LogLevels:             cluster.Spec.LogLevels,
+			CellTopologyLabels:    buildCellTopologyLabels(cluster),
+			TopologyPruning:       cluster.Spec.TopologyPruning,
 			DurabilityPolicy: multigresv1alpha1.MergeDurabilityPolicy(
 				dbCfg.DurabilityPolicy,
 				cluster.Spec.DurabilityPolicy,
@@ -99,6 +101,18 @@ func BuildTableGroup(
 	}
 
 	return tgCR, nil
+}
+
+// databaseBackupLocation is shared by topology registration and TableGroup construction.
+func databaseBackupLocation(
+	cluster *multigresv1alpha1.MultigresCluster,
+	db multigresv1alpha1.DatabaseConfig,
+) *multigresv1alpha1.BackupConfig {
+	location := multigresv1alpha1.MergeBackupConfig(db.Backup, cluster.Spec.Backup)
+	if location == nil {
+		location = &multigresv1alpha1.BackupConfig{Type: multigresv1alpha1.BackupTypeFilesystem}
+	}
+	return location
 }
 
 // buildCellTopologyLabels builds a map of cell name → nodeSelector labels from the cluster's cells.

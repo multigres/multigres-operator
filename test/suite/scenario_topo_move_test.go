@@ -8,6 +8,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/testkit/ctrltest"
@@ -96,6 +100,115 @@ func TestGlobalTopoMove(t *testing.T) {
 	})
 	c.waitForPoolPodsOn(managed)
 	c.WaitForClusterHealthy(cluster)
+}
+
+// An invalid legacy endpoint must not change the move protocol. Envtest
+// runs all reconcilers here, with pod readiness and pooler RPCs simulated.
+func TestGlobalTopoMoveWithLegacyBackupEndpoint(t *testing.T) {
+	const invalid = "http://private.invalid:9000"
+	const corrected = "https://storage.example:9000"
+	for _, tc := range []struct{ name, mode string }{{"distributed", ""}, {"lite", multigresv1alpha1.ModeLite}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCase(t)
+			events := c.captureEvents()
+			cluster := c.newCluster("legacy-backup-move", func(spec *MultigresClusterSpec) {
+				spec.Mode = tc.mode
+				spec.Backup = &multigresv1alpha1.BackupConfig{Type: "s3"}
+				spec.Backup.S3 = &multigresv1alpha1.S3BackupConfig{
+					Endpoint: corrected, Bucket: "backup", Region: "local", UseEnvCredentials: true,
+				}
+			})
+			c.WaitForClusterHealthy(cluster)
+			external := c.externalTopoFor()
+			key := client.ObjectKeyFromObject(cluster)
+			lite := tc.mode == multigresv1alpha1.ModeLite
+			condition := func() *metav1.Condition {
+				var got MultigresCluster
+				if !lite {
+					c.NoError(c.Get(key, &got))
+					return meta.FindStatusCondition(got.Status.Conditions, "TerminalError")
+				}
+				var shards ShardList
+				c.NoError(c.List(&shards))
+				c.Len(shards.Items, 1)
+				return meta.FindStatusCondition(shards.Items[0].Status.Conditions, "UpToDate")
+			}
+			// This harness has no admission webhook, so it can seed the legacy spec.
+			c.updateCluster(cluster, func(got *MultigresCluster) {
+				got.Spec.Backup.S3.Endpoint = invalid
+				got.Spec.GlobalTopoServer = externalTopoSpec(external)
+			})
+			c.Eventually(15*time.Second, "destination database registered", func() error {
+				db, err := topo.Store(external).GetDatabase(c.Context(), "postgres")
+				if err == nil && db.GetBackupLocation().GetS3().GetEndpoint() != invalid {
+					return errors.New("destination endpoint not updated")
+				}
+				return err
+			})
+			c.waitForPoolPodsOn(external)
+			c.WaitForClusterHealthy(cluster)
+			c.waitForManagedTopoRetired()
+			volumes, err := c.globalTopoPVCs()
+			c.NoError(err)
+			for _, pvc := range volumes {
+				c.True(!pvc.DeletionTimestamp.IsZero(), "managed volume %s not retiring", pvc.Name)
+			}
+			diagnostic := condition()
+			reason, state := "InvalidBackupLocation", metav1.ConditionTrue
+			if lite {
+				reason, state = "ConfigError", metav1.ConditionFalse
+			}
+			c.True(diagnostic != nil && diagnostic.Status == state && diagnostic.Reason == reason)
+			c.True(strings.Contains(diagnostic.Message, "s3 endpoint"))
+			c.True(!strings.Contains(diagnostic.Message, invalid), "condition exposed the endpoint")
+			c.RequireQuiescent(5*time.Second, 60*time.Second)
+			lines := strings.Join(events(), "\n")
+			c.True(
+				strings.Contains(lines, " ConfigError: "+diagnostic.Message),
+				"missing endpoint warning",
+			)
+			c.True(!strings.Contains(lines, invalid), "events exposed the endpoint")
+
+			controllers, touched := c.reconciledObjects()
+			steadyEvents := c.captureEvents()
+			c.WritesOverPasses(controllers, 3, 60*time.Second, func(round int) {
+				for _, obj := range touched {
+					c.touch(c.Context(), obj, round)
+				}
+			})
+			c.True(!strings.Contains(strings.Join(steadyEvents(), "\n"), " ConfigError: "),
+				"steady-state requeues emitted ConfigError")
+			cond := condition()
+			c.True(
+				cond != nil && cond.Status == state && cond.Reason == reason &&
+					cond.Message == diagnostic.Message,
+				"steady-state requeues changed the endpoint condition",
+			)
+			setEndpoint := func(endpoint string) {
+				c.updateCluster(
+					cluster,
+					func(got *MultigresCluster) { got.Spec.Backup.S3.Endpoint = endpoint },
+				)
+			}
+			setEndpoint(corrected)
+			c.Eventually(15*time.Second, "endpoint condition cleared", func() error {
+				cond := condition()
+				if !lite && cond == nil ||
+					lite && cond != nil && cond.Status == metav1.ConditionTrue {
+					return nil
+				}
+				return fmt.Errorf("condition not cleared: %+v", cond)
+			})
+			setEndpoint(invalid)
+			c.NoError(c.Delete(cluster))
+			c.Eventually(30*time.Second, "legacy cluster to finish deletion", func() error {
+				if err := c.Get(key, &MultigresCluster{}); apierrors.IsNotFound(err) {
+					return nil
+				}
+				return errors.New("cluster still exists")
+			})
+		})
+	}
 }
 
 // TestGlobalTopoMove_UnhealthyOldTopoServer moves a cluster whose managed

@@ -64,13 +64,14 @@ func TestBuildMultipoolerContainer(t *testing.T) {
 					"--topo-global-root=/multigres/global",
 					"--cell=zone1",
 					"--database=testdb",
-					"--table-group=default",
-					"--shard=0",
 					"--service-id=p-test-id",
 					"--pgctld-addr=localhost:15470",
+					pgbackrestControlSocketArg(),
 					"--pg-port=5432",
 					"--log-level=info",
 					"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+					"--table-group=default",
+					"--shard=0",
 				},
 				Ports:     buildMultipoolerContainerPorts(),
 				Resources: corev1.ResourceRequirements{},
@@ -118,14 +119,11 @@ func TestBuildMultipoolerContainer(t *testing.T) {
 						MountPath: PoolerDirMountPath,
 					},
 					{
-						Name:      BackupVolumeName,
-						MountPath: BackupMountPath,
-					},
-					{
 						Name:      SocketDirVolumeName,
 						MountPath: SocketDirMountPath,
 					},
 					postgresPasswordVolumeMount(),
+					pgbackrestControlSocketMount(),
 				},
 			},
 		},
@@ -172,13 +170,14 @@ func TestBuildMultipoolerContainer(t *testing.T) {
 					"--topo-global-root=/multigres/global",
 					"--cell=zone2",
 					"--database=proddb",
-					"--table-group=orders",
-					"--shard=1",
 					"--service-id=p-custom-id",
 					"--pgctld-addr=localhost:15470",
+					pgbackrestControlSocketArg(),
 					"--pg-port=5432",
 					"--log-level=info",
 					"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+					"--table-group=orders",
+					"--shard=1",
 				},
 				Ports:     buildMultipoolerContainerPorts(),
 				Resources: corev1.ResourceRequirements{},
@@ -226,14 +225,11 @@ func TestBuildMultipoolerContainer(t *testing.T) {
 						MountPath: PoolerDirMountPath,
 					},
 					{
-						Name:      BackupVolumeName,
-						MountPath: BackupMountPath,
-					},
-					{
 						Name:      SocketDirVolumeName,
 						MountPath: SocketDirMountPath,
 					},
 					postgresPasswordVolumeMount(),
+					pgbackrestControlSocketMount(),
 				},
 			},
 		},
@@ -289,13 +285,14 @@ func TestBuildMultipoolerContainer(t *testing.T) {
 					"--topo-global-root=/multigres/global",
 					"--cell=zone1",
 					"--database=mydb",
-					"--table-group=default",
-					"--shard=0",
 					"--service-id=p-resource-id",
 					"--pgctld-addr=localhost:15470",
+					pgbackrestControlSocketArg(),
 					"--pg-port=5432",
 					"--log-level=info",
 					"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+					"--table-group=default",
+					"--shard=0",
 				},
 				Ports: buildMultipoolerContainerPorts(),
 				Resources: corev1.ResourceRequirements{
@@ -352,14 +349,11 @@ func TestBuildMultipoolerContainer(t *testing.T) {
 						MountPath: PoolerDirMountPath,
 					},
 					{
-						Name:      BackupVolumeName,
-						MountPath: BackupMountPath,
-					},
-					{
 						Name:      SocketDirVolumeName,
 						MountPath: SocketDirMountPath,
 					},
 					postgresPasswordVolumeMount(),
+					pgbackrestControlSocketMount(),
 				},
 			},
 		},
@@ -878,86 +872,6 @@ func TestBuildPgctldSidecar(t *testing.T) {
 		assertOTELResourceAttribute(t, c.Env, "multigres.component=pgctld")
 	})
 
-	t.Run("with backup filesystem", func(t *testing.T) {
-		shard := &multigresv1alpha1.Shard{
-			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
-					Type: multigresv1alpha1.BackupTypeFilesystem,
-					Filesystem: &multigresv1alpha1.FilesystemBackupConfig{
-						Path: "/custom-backups",
-					},
-				},
-			},
-		}
-		c := buildPgctldSidecar(shard, multigresv1alpha1.PoolSpec{})
-		assertContainsFlag(t, c.Args, "--pgbackrest-cert-dir="+PgBackRestCertMountPath)
-		assertContainsFlag(t, c.Args, "--pgbackrest-port=8432")
-		assertNotContainsFlag(t, c.Args, "--backup-type")
-		assertNotContainsFlag(t, c.Args, "--backup-path")
-	})
-
-	t.Run("with backup s3", func(t *testing.T) {
-		shard := &multigresv1alpha1.Shard{
-			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
-					Type: multigresv1alpha1.BackupTypeS3,
-					S3: &multigresv1alpha1.S3BackupConfig{
-						Bucket: "my-bucket",
-						Region: "us-west-2",
-					},
-				},
-			},
-		}
-		c := buildPgctldSidecar(shard, multigresv1alpha1.PoolSpec{})
-		assertContainsFlag(t, c.Args, "--pgbackrest-cert-dir="+PgBackRestCertMountPath)
-		assertContainsFlag(t, c.Args, "--pgbackrest-port=8432")
-		assertNotContainsFlag(t, c.Args, "--backup-type")
-		assertNotContainsFlag(t, c.Args, "--backup-bucket")
-		assertNotContainsFlag(t, c.Args, "--backup-region")
-	})
-
-	t.Run("no backup flags without backup config", func(t *testing.T) {
-		shard := &multigresv1alpha1.Shard{
-			Spec: multigresv1alpha1.ShardSpec{},
-		}
-		c := buildPgctldSidecar(shard, multigresv1alpha1.PoolSpec{})
-		assertNotContainsFlag(t, c.Args, "--pgbackrest-cert-dir")
-		assertNotContainsFlag(t, c.Args, "--pgbackrest-port")
-		assertNotContainsFlag(t, c.Args, "--backup-type")
-	})
-
-	t.Run("s3 credentials secret injects AWS env vars", func(t *testing.T) {
-		shard := &multigresv1alpha1.Shard{
-			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
-					Type: multigresv1alpha1.BackupTypeS3,
-					S3: &multigresv1alpha1.S3BackupConfig{
-						Bucket:            "my-bucket",
-						Region:            "us-west-2",
-						CredentialsSecret: "aws-creds",
-					},
-				},
-			},
-		}
-		c := buildPgctldSidecar(shard, multigresv1alpha1.PoolSpec{})
-		assertContainsEnvVar(t, c.Env, "AWS_REGION")
-		assertContainsEnvVar(t, c.Env, "AWS_ACCESS_KEY_ID")
-		assertContainsEnvVar(t, c.Env, "AWS_SECRET_ACCESS_KEY")
-	})
-
-	t.Run("filesystem backup does not inject AWS env vars", func(t *testing.T) {
-		shard := &multigresv1alpha1.Shard{
-			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
-					Type: multigresv1alpha1.BackupTypeFilesystem,
-				},
-			},
-		}
-		c := buildPgctldSidecar(shard, multigresv1alpha1.PoolSpec{})
-		assertNotContainsEnvVar(t, c.Env, "AWS_REGION")
-		assertNotContainsEnvVar(t, c.Env, "AWS_ACCESS_KEY_ID")
-	})
-
 	t.Run("with initdbArgs", func(t *testing.T) {
 		shard := &multigresv1alpha1.Shard{
 			Spec: multigresv1alpha1.ShardSpec{
@@ -1038,138 +952,6 @@ func TestBuildPgctldSidecar(t *testing.T) {
 			})
 		}
 	})
-}
-
-func TestS3EnvVars(t *testing.T) {
-	t.Run("nil backup returns nil", func(t *testing.T) {
-		got := s3EnvVars(nil)
-		if got != nil {
-			t.Errorf("s3EnvVars(nil) = %v, want nil", got)
-		}
-	})
-
-	t.Run("filesystem backup returns nil", func(t *testing.T) {
-		got := s3EnvVars(&multigresv1alpha1.BackupConfig{
-			Type: multigresv1alpha1.BackupTypeFilesystem,
-		})
-		if got != nil {
-			t.Errorf("s3EnvVars(filesystem) = %v, want nil", got)
-		}
-	})
-
-	t.Run("s3 with region only", func(t *testing.T) {
-		got := s3EnvVars(&multigresv1alpha1.BackupConfig{
-			Type: multigresv1alpha1.BackupTypeS3,
-			S3: &multigresv1alpha1.S3BackupConfig{
-				Bucket: "b",
-				Region: "eu-west-1",
-			},
-		})
-		if len(got) != 1 || got[0].Name != "AWS_REGION" || got[0].Value != "eu-west-1" {
-			t.Errorf("s3EnvVars(region-only) = %v, want [{AWS_REGION eu-west-1}]", got)
-		}
-	})
-
-	t.Run("s3 with credentials secret", func(t *testing.T) {
-		got := s3EnvVars(&multigresv1alpha1.BackupConfig{
-			Type: multigresv1alpha1.BackupTypeS3,
-			S3: &multigresv1alpha1.S3BackupConfig{
-				Bucket:            "b",
-				Region:            "us-east-1",
-				CredentialsSecret: "my-secret",
-			},
-		})
-		if len(got) != 3 {
-			t.Fatalf("s3EnvVars(full) returned %d vars, want 3", len(got))
-		}
-		assertContainsEnvVar(t, got, "AWS_REGION")
-		assertContainsEnvVar(t, got, "AWS_ACCESS_KEY_ID")
-		assertContainsEnvVar(t, got, "AWS_SECRET_ACCESS_KEY")
-
-		// Verify it references the correct secret
-		for _, e := range got {
-			if e.Name == "AWS_ACCESS_KEY_ID" {
-				if e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
-					t.Fatal("AWS_ACCESS_KEY_ID missing SecretKeyRef")
-				}
-				if e.ValueFrom.SecretKeyRef.Name != "my-secret" {
-					t.Errorf("AWS_ACCESS_KEY_ID secret = %q, want %q",
-						e.ValueFrom.SecretKeyRef.Name, "my-secret")
-				}
-			}
-		}
-	})
-
-	t.Run(
-		"s3 with serviceAccountName only does not inject AWS credential env vars",
-		func(t *testing.T) {
-			got := s3EnvVars(&multigresv1alpha1.BackupConfig{
-				Type: multigresv1alpha1.BackupTypeS3,
-				S3: &multigresv1alpha1.S3BackupConfig{
-					Bucket:             "b",
-					Region:             "us-east-1",
-					ServiceAccountName: "multigres-backup",
-				},
-			})
-			// Should only have AWS_REGION, no credential env vars
-			if len(got) != 1 {
-				t.Fatalf(
-					"s3EnvVars(serviceAccountName-only) returned %d vars, want 1 (AWS_REGION only)",
-					len(got),
-				)
-			}
-			assertContainsEnvVar(t, got, "AWS_REGION")
-			assertNotContainsEnvVar(t, got, "AWS_ACCESS_KEY_ID")
-			assertNotContainsEnvVar(t, got, "AWS_SECRET_ACCESS_KEY")
-		},
-	)
-
-	t.Run("s3 with no region", func(t *testing.T) {
-		got := s3EnvVars(&multigresv1alpha1.BackupConfig{
-			Type: multigresv1alpha1.BackupTypeS3,
-			S3: &multigresv1alpha1.S3BackupConfig{
-				Bucket:            "b",
-				CredentialsSecret: "my-secret",
-			},
-		})
-		// Should have 2 vars: KEY_ID and SECRET_KEY, but no REGION
-		if len(got) != 2 {
-			t.Fatalf("s3EnvVars(no-region) returned %d vars, want 2", len(got))
-		}
-		assertNotContainsEnvVar(t, got, "AWS_REGION")
-		assertContainsEnvVar(t, got, "AWS_ACCESS_KEY_ID")
-	})
-}
-
-func TestBuildSharedBackupVolume_S3(t *testing.T) {
-	shard := &multigresv1alpha1.Shard{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{"multigres.com/cluster": "test-cluster"},
-		},
-		Spec: multigresv1alpha1.ShardSpec{
-			DatabaseName:   "postgres",
-			TableGroupName: "default",
-			ShardName:      "0-inf",
-			Backup: &multigresv1alpha1.BackupConfig{
-				Type: multigresv1alpha1.BackupTypeS3,
-				S3: &multigresv1alpha1.S3BackupConfig{
-					Bucket: "my-bucket",
-					Region: "us-east-1",
-				},
-			},
-		},
-	}
-	vol := buildSharedBackupVolume(shard)
-
-	if vol.Name != BackupVolumeName {
-		t.Errorf("volume name = %q, want %q", vol.Name, BackupVolumeName)
-	}
-	if vol.EmptyDir == nil {
-		t.Error("S3 backup volume should use EmptyDir, got PVC or other source")
-	}
-	if vol.PersistentVolumeClaim != nil {
-		t.Error("S3 backup volume should NOT use PersistentVolumeClaim")
-	}
 }
 
 func assertContainsFlag(t *testing.T, args []string, want string) {
@@ -1447,19 +1229,11 @@ func assertNotContainsVolumeMount(t *testing.T, mounts []corev1.VolumeMount, nam
 }
 
 func TestBuildPgBackRestCertVolume(t *testing.T) {
-	t.Run("nil when no backup", func(t *testing.T) {
-		shard := &multigresv1alpha1.Shard{Spec: multigresv1alpha1.ShardSpec{}}
-		vol := buildPgBackRestCertVolume(shard)
-		if vol != nil {
-			t.Fatalf("expected nil volume when no backup, got %+v", vol)
-		}
-	})
-
 	t.Run("auto-generated projected volume", func(t *testing.T) {
 		shard := &multigresv1alpha1.Shard{
 			ObjectMeta: metav1.ObjectMeta{Name: "test-shard"},
 			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 					Type: multigresv1alpha1.BackupTypeFilesystem,
 				},
 			},
@@ -1613,7 +1387,7 @@ func TestBuildPgBackRestCipherKeyVolume(t *testing.T) {
 	t.Run("nil when backup configured but encryption disabled", func(t *testing.T) {
 		shard := &multigresv1alpha1.Shard{
 			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 					Type: multigresv1alpha1.BackupTypeFilesystem,
 				},
 			},
@@ -1652,152 +1426,6 @@ func TestBuildPgBackRestCipherKeyVolume(t *testing.T) {
 		if vol.Secret.DefaultMode == nil || *vol.Secret.DefaultMode != 0o444 {
 			t.Errorf("defaultMode = %v, want 0444", vol.Secret.DefaultMode)
 		}
-	})
-}
-
-func TestPgctldContainer_PgBackRestCertArgs(t *testing.T) {
-	t.Run("cert args present when backup configured", func(t *testing.T) {
-		shard := &multigresv1alpha1.Shard{
-			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
-					Type: multigresv1alpha1.BackupTypeFilesystem,
-				},
-			},
-		}
-		c := buildPgctldSidecar(shard, multigresv1alpha1.PoolSpec{})
-		assertContainsFlag(t, c.Args, "--pgbackrest-cert-dir=/certs/pgbackrest")
-		assertContainsFlag(t, c.Args, "--pgbackrest-port=8432")
-		assertContainsVolumeMount(t, c.VolumeMounts, PgBackRestCertVolumeName)
-
-		// Verify volume mount is read-only
-		for _, m := range c.VolumeMounts {
-			if m.Name == PgBackRestCertVolumeName && !m.ReadOnly {
-				t.Error("pgbackrest cert volume mount should be read-only")
-			}
-		}
-	})
-
-	t.Run("no cert args when no backup", func(t *testing.T) {
-		shard := &multigresv1alpha1.Shard{Spec: multigresv1alpha1.ShardSpec{}}
-		c := buildPgctldSidecar(shard, multigresv1alpha1.PoolSpec{})
-		assertNotContainsFlag(t, c.Args, "--pgbackrest-cert-dir")
-		assertNotContainsFlag(t, c.Args, "--pgbackrest-port")
-		assertNotContainsVolumeMount(t, c.VolumeMounts, PgBackRestCertVolumeName)
-	})
-
-	t.Run("no cipher key flag or mount even when encryption enabled", func(t *testing.T) {
-		// Upstream only wired --pgbackrest-cipher-key-file into multipooler,
-		// not pgctld; pgctld must never get the cipher volume/flag.
-		shard := &multigresv1alpha1.Shard{
-			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
-					Type: multigresv1alpha1.BackupTypeFilesystem,
-					Encryption: &multigresv1alpha1.BackupEncryptionConfig{
-						SecretName: "test-cipher-secret", // #nosec G101 -- Secret object name, not a credential
-					},
-				},
-			},
-		}
-		c := buildPgctldSidecar(shard, multigresv1alpha1.PoolSpec{})
-		assertNotContainsFlag(t, c.Args, "--pgbackrest-cipher-key-file")
-		assertNotContainsVolumeMount(t, c.VolumeMounts, PgBackRestCipherKeyVolumeName)
-	})
-}
-
-func TestMultipoolerSidecar_PgBackRestCertArgs(t *testing.T) {
-	baseShard := &multigresv1alpha1.Shard{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{"multigres.com/cluster": "test"},
-		},
-		Spec: multigresv1alpha1.ShardSpec{
-			GlobalTopoServer: multigresv1alpha1.GlobalTopoServerRef{
-				Address:  "topo:2379",
-				RootPath: "/multigres/global",
-			},
-			DatabaseName:   "db",
-			TableGroupName: "tg",
-			ShardName:      "s1",
-		},
-	}
-
-	t.Run("cert args present when backup configured", func(t *testing.T) {
-		shard := baseShard.DeepCopy()
-		shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
-			Type: multigresv1alpha1.BackupTypeS3,
-			S3:   &multigresv1alpha1.S3BackupConfig{Bucket: "b", Region: "r"},
-		}
-		c := buildMultipoolerContainer(
-			shard,
-			multigresv1alpha1.PoolSpec{},
-			"primary",
-			"zone1",
-			"p-backup123",
-		)
-		assertContainsFlag(t, c.Args, "--pgbackrest-cert-file=/certs/pgbackrest/pgbackrest.crt")
-		assertContainsFlag(t, c.Args, "--pgbackrest-key-file=/certs/pgbackrest/pgbackrest.key")
-		assertContainsFlag(t, c.Args, "--pgbackrest-ca-file=/certs/pgbackrest/ca.crt")
-		assertContainsVolumeMount(t, c.VolumeMounts, PgBackRestCertVolumeName)
-	})
-
-	t.Run("no cert args when no backup", func(t *testing.T) {
-		shard := baseShard.DeepCopy()
-		c := buildMultipoolerContainer(
-			shard,
-			multigresv1alpha1.PoolSpec{},
-			"primary",
-			"zone1",
-			"p-noback123",
-		)
-		assertNotContainsFlag(t, c.Args, "--pgbackrest-cert-file")
-		assertNotContainsFlag(t, c.Args, "--pgbackrest-key-file")
-		assertNotContainsFlag(t, c.Args, "--pgbackrest-ca-file")
-		assertNotContainsVolumeMount(t, c.VolumeMounts, PgBackRestCertVolumeName)
-	})
-
-	t.Run("cipher key flag and mount present when encryption enabled", func(t *testing.T) {
-		shard := baseShard.DeepCopy()
-		shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
-			Type: multigresv1alpha1.BackupTypeS3,
-			S3:   &multigresv1alpha1.S3BackupConfig{Bucket: "b", Region: "r"},
-			Encryption: &multigresv1alpha1.BackupEncryptionConfig{
-				SecretName: "test-cipher-secret", // #nosec G101 -- Secret object name, not a credential
-			},
-		}
-		c := buildMultipoolerContainer(
-			shard,
-			multigresv1alpha1.PoolSpec{},
-			"primary",
-			"zone1",
-			"p-cipher123",
-		)
-		assertContainsFlag(
-			t,
-			c.Args,
-			"--pgbackrest-cipher-key-file=/secrets/pgbackrest-cipher/keys.json",
-		)
-		assertContainsVolumeMount(t, c.VolumeMounts, PgBackRestCipherKeyVolumeName)
-		for _, m := range c.VolumeMounts {
-			if m.Name == PgBackRestCipherKeyVolumeName && !m.ReadOnly {
-				t.Error("pgbackrest cipher key volume mount should be read-only")
-			}
-		}
-	})
-
-	t.Run("no cipher key flag or mount when encryption disabled", func(t *testing.T) {
-		shard := baseShard.DeepCopy()
-		shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
-			Type: multigresv1alpha1.BackupTypeS3,
-			S3:   &multigresv1alpha1.S3BackupConfig{Bucket: "b", Region: "r"},
-		}
-		c := buildMultipoolerContainer(
-			shard,
-			multigresv1alpha1.PoolSpec{},
-			"primary",
-			"zone1",
-			"p-nocipher123",
-		)
-		assertNotContainsFlag(t, c.Args, "--pgbackrest-cipher-key-file")
-		assertNotContainsVolumeMount(t, c.VolumeMounts, PgBackRestCipherKeyVolumeName)
 	})
 }
 
@@ -1853,7 +1481,7 @@ func TestBuildPoolVolumes_CertVolumePresence(t *testing.T) {
 				Labels: map[string]string{"multigres.com/cluster": "test"},
 			},
 			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 					Type: multigresv1alpha1.BackupTypeFilesystem,
 				},
 			},
@@ -1868,21 +1496,6 @@ func TestBuildPoolVolumes_CertVolumePresence(t *testing.T) {
 		}
 		if !found {
 			t.Error("expected pgbackrest-certs volume when backup configured")
-		}
-	})
-
-	t.Run("no cert volume when no backup", func(t *testing.T) {
-		shard := &multigresv1alpha1.Shard{
-			ObjectMeta: metav1.ObjectMeta{
-				Labels: map[string]string{"multigres.com/cluster": "test"},
-			},
-			Spec: multigresv1alpha1.ShardSpec{},
-		}
-		volumes := buildPoolVolumes(shard, "zone1")
-		for _, v := range volumes {
-			if v.Name == PgBackRestCertVolumeName {
-				t.Error("cert volume should not be present when no backup configured")
-			}
 		}
 	})
 
@@ -1921,7 +1534,7 @@ func TestBuildPoolVolumes_CertVolumePresence(t *testing.T) {
 				Labels: map[string]string{"multigres.com/cluster": "test"},
 			},
 			Spec: multigresv1alpha1.ShardSpec{
-				Backup: &multigresv1alpha1.BackupConfig{
+				SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 					Type: multigresv1alpha1.BackupTypeFilesystem,
 				},
 			},

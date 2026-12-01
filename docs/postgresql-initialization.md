@@ -100,15 +100,9 @@ initdbArgs: "--wal-segsize=64"
 
 ### Important Caveats
 
-**Only affects new data directories.** `initdbArgs` only takes effect when a pod initializes a fresh data directory. Existing pods with already-initialized data directories will ignore the setting — `initdb` is skipped when `PGDATA` already exists.
+`initdb` runs only when initializing a fresh data directory. Changing `initdbArgs` changes the pod spec, but recreating a pod over an initialized PVC does not rerun `initdb` or change its on-disk initialization settings.
 
-This means:
-- Changing `initdbArgs` triggers a rolling update (the pod spec hash changes)
-- The recreated pods reuse existing PVCs with already-initialized data
-- The new `initdbArgs` have **no effect** on the existing data
-- Only pods with new PVCs (scale-up, PVC deletion) will use the updated args
-
-To apply new initdb args to existing data, you must delete the PVCs and let the pods restore from pgbackrest backup.
+**Do not change `--wal-segsize` after initialization.** On every reconcile the operator also uses this option to set the pgBackRest sidecar’s WAL segment size. Changing the value (including removing a non-default value) can leave the rendered size inconsistent with retained data.
 
 **No defaulting.** When `initdbArgs` is empty (the default), pgctld runs `initdb` with its standard arguments (`--data-checksums --auth-local=trust --auth-host=scram-sha-256`). There is no webhook materialization — the field stays empty unless you set it.
 
