@@ -167,8 +167,10 @@ func TestResolveImages(t *testing.T) {
 		if cluster.Spec.Images.Postgres != "test/pgctld:v2" {
 			t.Errorf("expected current default, got %s", cluster.Spec.Images.Postgres)
 		}
+		want := testImagesConfig(images.UpdateImmediate).Defaults
+		want.PgBackRestd = want.Multipooler
 		if cluster.Status.Images.Source != multigresv1alpha1.ImageSourceDefaults ||
-			cluster.Status.Images.Effective != testImagesConfig(images.UpdateImmediate).Defaults {
+			cluster.Status.Images.Effective != want {
 			t.Errorf("unexpected effective image status: %+v", cluster.Status.Images)
 		}
 		if cond := pendingCond(cluster); cond == nil || cond.Status != metav1.ConditionFalse {
@@ -189,6 +191,10 @@ func TestResolveImages(t *testing.T) {
 		if cluster.Spec.Images.Postgres != "test/pgctld:v1" {
 			t.Errorf("expected held image, got %s", cluster.Spec.Images.Postgres)
 		}
+		if cluster.Spec.Images.PgBackRestd != old.Multipooler ||
+			cluster.Status.Images.Effective.PgBackRestd != old.Multipooler {
+			t.Fatal("pgbackrestd did not follow retained multipooler")
+		}
 		if cluster.Status.Images.AppliedRevision == cluster.Status.Images.AvailableRevision {
 			t.Error("expected a pending rollout (applied != available)")
 		}
@@ -207,6 +213,26 @@ func TestResolveImages(t *testing.T) {
 		if cond == nil || cond.Status != metav1.ConditionTrue ||
 			cond.Reason != multigresv1alpha1.ReasonAwaitingAcknowledgement {
 			t.Errorf("expected ImageRolloutPending=True/AwaitingAcknowledgement, got %+v", cond)
+		}
+	})
+
+	t.Run("explicit sidecar wins over retained image in Lite", func(t *testing.T) {
+		old := olderApplied()
+		cluster := newCluster(
+			map[string]string{metadata.AnnotationAppliedImages: mustJSON(t, old)},
+			nil,
+		)
+		cluster.Spec.Mode = multigresv1alpha1.ModeLite
+		cluster.Spec.Images.PgBackRestd = "pinned/sidecar:v1"
+		r := newHarness(t, images.UpdateLazy, cluster)
+		if err := r.resolveImages(t.Context(), cluster); err != nil {
+			t.Fatal(err)
+		}
+		got := cluster.Status.Images
+		if got.Effective.Multipooler != old.Multipooler || got.Effective.Postgres != old.Postgres ||
+			got.Effective.PgBackRestd != "pinned/sidecar:v1" || got.Applied != old ||
+			got.Source != multigresv1alpha1.ImageSourceMixed {
+			t.Fatalf("unexpected image selection: %+v", got)
 		}
 	})
 
@@ -389,6 +415,7 @@ func TestResolveImages(t *testing.T) {
 		if sink.entries != 0 || hasEvent(t, rec, "") {
 			t.Fatalf("pin transition emitted image activity: logs=%d", sink.entries)
 		}
+		pinned.PgBackRestd = pinned.Multipooler
 		if got := cluster.Status.Images; got.Source != multigresv1alpha1.ImageSourceExplicit ||
 			got.Effective != pinned || got.Applied != (multigresv1alpha1.ComponentImages{}) ||
 			got.AppliedRevision != "" || got.Available != (multigresv1alpha1.ComponentImages{}) ||
@@ -426,7 +453,7 @@ func TestResolveImages(t *testing.T) {
 		if err := r.Get(context.Background(), key, stored); err != nil {
 			t.Fatal(err)
 		}
-		wantAnnotation := mustJSON(t, current)
+		wantAnnotation := mustJSON(t, r.Images.Defaults)
 		if got := stored.Annotations[metadata.AnnotationAppliedImages]; got != wantAnnotation {
 			t.Fatalf("partial unpin recorded %q, want current defaults", got)
 		}
@@ -508,6 +535,7 @@ func TestResolveImages(t *testing.T) {
 			t.Fatal(err)
 		}
 		current := testImagesConfig(images.UpdateLazy).Defaults
+		current.PgBackRestd = current.Multipooler
 		if got := images.FromSpec(cluster.Spec.Images); got != current {
 			t.Fatalf("full unpin resolved %+v, want current defaults %+v", got, current)
 		}
@@ -519,7 +547,7 @@ func TestResolveImages(t *testing.T) {
 		if err := r.Get(context.Background(), key, stored); err != nil {
 			t.Fatal(err)
 		}
-		wantAnnotation := mustJSON(t, current)
+		wantAnnotation := mustJSON(t, r.Images.Defaults)
 		if got := stored.Annotations[metadata.AnnotationAppliedImages]; got != wantAnnotation {
 			t.Fatalf("full unpin recorded %q, want current defaults", got)
 		}

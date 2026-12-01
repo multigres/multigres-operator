@@ -230,3 +230,45 @@ func TestLiteInlineRejectsInheritedPoolDeletion(t *testing.T) {
 	_, err := validator.ValidateDelete(t.Context(), tpl)
 	require.ErrorContains(t, err, "identity is immutable")
 }
+
+func TestLegacyHTTPBackupEndpointAdmission(t *testing.T) {
+	cluster := identityCluster()
+	cluster.Spec.Backup = &multigresv1alpha1.BackupConfig{
+		Type: "s3",
+		S3: &multigresv1alpha1.S3BackupConfig{
+			Endpoint: "http://private.invalid:9000", Bucket: "backup", Region: "local",
+		},
+	}
+	template := identityTemplate("original", "default")
+	c := identityClient(cluster, template)
+	v := NewMultigresClusterValidator(c)
+	t.Run("create", func(t *testing.T) {
+		_, err := v.ValidateCreate(t.Context(), cluster.DeepCopy())
+		require.NoError(t, err)
+	})
+	t.Run("resize Lite template pool", func(t *testing.T) {
+		resized := template.DeepCopy()
+		pool := resized.Spec.Pools["default"]
+		pool.Storage.Size = "5Gi"
+		resized.Spec.Pools["default"] = pool
+		validator := NewTemplateValidator(c, "ShardTemplate")
+		_, err := validator.ValidateUpdate(t.Context(), template, resized)
+		require.NoError(t, err)
+	})
+	t.Run("rotate peer TLS Secret", func(t *testing.T) {
+		old := cluster.DeepCopy()
+		old.Spec.Mode = ""
+		old.Spec.Backup.PgBackRestTLS = &multigresv1alpha1.PgBackRestTLSConfig{}
+		old.Spec.Backup.PgBackRestTLS.SecretName = "peer-certs-old"
+		rotated := old.DeepCopy()
+		rotated.Spec.Backup.PgBackRestTLS.SecretName = "peer-certs-new"
+		_, err := v.ValidateUpdate(t.Context(), old, rotated)
+		require.NoError(t, err)
+	})
+	t.Run("change invalid endpoint", func(t *testing.T) {
+		changed := cluster.DeepCopy()
+		changed.Spec.Backup.S3.Endpoint = "not an endpoint"
+		_, err := v.ValidateUpdate(t.Context(), cluster, changed)
+		require.NoError(t, err)
+	})
+}

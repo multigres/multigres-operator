@@ -7,10 +7,12 @@ import (
 	"testing"
 
 	"github.com/multigres/multigres/go/common/topoclient"
+	"github.com/multigres/multigres/go/common/topoclient/memorytopo"
 	cm "github.com/multigres/multigres/go/pb/clustermetadata"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -213,4 +215,73 @@ func TestLiteRegistrationOutageClassification(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLiteRegistrationS3Trust(t *testing.T) {
+	ctx := t.Context()
+	store, factory := memorytopo.NewServerAndFactory(ctx, "")
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	r := &ShardReconciler{
+		Recorder: record.NewFakeRecorder(20),
+		CreateTopoStore: func(*multigresv1alpha1.Shard) (topoclient.Store, error) {
+			return topoclient.NewWithFactory(
+				factory,
+				"",
+				[]string{""},
+				topoclient.NewDefaultTopoConfig(),
+			), nil
+		},
+	}
+	sh := newTestLiteShard()
+	sh.Spec.DatabaseName = "postgres"
+	s3 := &multigresv1alpha1.S3BackupConfig{
+		Bucket:   "backup",
+		Region:   "local",
+		Endpoint: "https://storage.example:9000",
+	}
+	sh.Spec.Backup = &multigresv1alpha1.BackupConfig{Type: "s3", S3: s3}
+	ca := &multigresv1alpha1.S3CAReference{
+		Secret: &multigresv1alpha1.S3CAKeyReference{Name: "test-ca"},
+	}
+	verify := ptr.To(true)
+	skip := ptr.To(false)
+	for _, tc := range []struct {
+		name   string
+		ca     *multigresv1alpha1.S3CAReference
+		verify *bool
+		file   string
+		skip   bool
+	}{
+		{"CA", ca, verify, "/etc/pgbackrest/s3-ca/ca.crt", false},
+		{"CA cleared", nil, nil, "", false},
+		{"skip", nil, skip, "", true},
+		{"skip cleared", nil, verify, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s3.CA, s3.VerifyTLS = tc.ca, tc.verify
+			registered, err := r.registerLiteDatabase(ctx, sh)
+			require.NoError(t, err)
+			require.True(t, registered)
+			db, err := store.GetDatabase(ctx, "postgres")
+			require.NoError(t, err)
+			want := &cm.S3Backup{
+				Bucket: "backup", Region: "local", Endpoint: "https://storage.example:9000",
+				CaFile: tc.file, SkipTlsVerify: tc.skip,
+			}
+			marshal := proto.MarshalOptions{Deterministic: true}
+			wantBytes, err := marshal.Marshal(want)
+			require.NoError(t, err)
+			gotBytes, err := marshal.Marshal(db.GetBackupLocation().GetS3())
+			require.NoError(t, err)
+			require.Equal(t, wantBytes, gotBytes)
+		})
+	}
+	s3.CA, s3.VerifyTLS = ca, skip
+	registered, err := r.registerLiteDatabase(ctx, sh)
+	require.ErrorContains(t, err, "mutually exclusive")
+	require.False(t, registered)
+	db, err := store.GetDatabase(ctx, "postgres")
+	require.NoError(t, err)
+	require.Empty(t, db.GetBackupLocation().GetS3().GetCaFile())
+	require.False(t, db.GetBackupLocation().GetS3().GetSkipTlsVerify())
 }

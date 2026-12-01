@@ -6,6 +6,8 @@ package shard_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,7 +43,7 @@ import (
 // newLiteTestShard returns a Lite shard with one pool in one cell and
 // filesystem backups, as admission leaves it.
 func newLiteTestShard(name, clusterName string) *multigresv1alpha1.Shard {
-	return &multigresv1alpha1.Shard{
+	shard := &multigresv1alpha1.Shard{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: "default",
@@ -63,6 +65,7 @@ func newLiteTestShard(name, clusterName string) *multigresv1alpha1.Shard {
 				Cells: []multigresv1alpha1.CellName{"zone1"},
 			},
 			Images: multigresv1alpha1.ShardImages{
+				PgBackRestd: "example/pgbackrestd:envtest",
 				Multiorch:   "ghcr.io/multigres/multigres:main",
 				Multipooler: "ghcr.io/multigres/multigres:main",
 				Postgres:    "postgres:17",
@@ -87,6 +90,8 @@ func newLiteTestShard(name, clusterName string) *multigresv1alpha1.Shard {
 			},
 		},
 	}
+	shard.Spec.SidecarBackupLocation = shard.Spec.Backup.DeepCopy()
+	return shard
 }
 
 // liteTopo returns an in-memory topology and a store factory for the shard
@@ -291,6 +296,56 @@ func TestReconcileLite(t *testing.T) {
 	replacedPVC := &corev1.PersistentVolumeClaim{}
 	require.NoError(t, k8sClient.Get(ctx, pvcKey, replacedPVC))
 	require.Equal(t, originalPVCUID, replacedPVC.UID)
+
+	// A legacy invalid backup location must not strand the pod after deletion.
+	const endpoint = "http://private.invalid:9000"
+	shardKey := client.ObjectKeyFromObject(shard)
+	legacy := &multigresv1alpha1.Shard{}
+	require.NoError(t, k8sClient.Get(ctx, shardKey, legacy))
+	before := legacy.DeepCopy()
+	legacy.Spec.Backup = &multigresv1alpha1.BackupConfig{Type: "s3", S3: &multigresv1alpha1.S3BackupConfig{
+		Endpoint: endpoint, Bucket: "backup", Region: "local", UseEnvCredentials: true,
+	}}
+	legacy.Spec.SidecarBackupLocation = legacy.Spec.Backup.DeepCopy()
+	require.NoError(t, k8sClient.Get(ctx, podKey, pod))
+	beforeLegacyUID := pod.UID
+	require.NoError(t, k8sClient.Patch(ctx, legacy, client.MergeFrom(before)))
+	legacyGeneration := legacy.Generation
+	require.Eventually(t, func() bool {
+		return k8sClient.Get(ctx, shardKey, legacy) == nil && legacy.Status.ObservedGeneration == legacyGeneration
+	}, 10*time.Second, 200*time.Millisecond, "controller did not observe the legacy spec")
+	// Switching backup types changes the pod spec. Let that rollout settle before testing eviction.
+	require.Eventually(t, func() bool {
+		return k8sClient.Get(ctx, podKey, pod) == nil && pod.UID != beforeLegacyUID &&
+			pod.DeletionTimestamp.IsZero()
+	}, 10*time.Second, 200*time.Millisecond, "controller did not roll out the legacy pod spec")
+	legacyUID := pod.UID
+	require.NoError(t, k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0)))
+	require.Eventually(t, func() bool {
+		return k8sClient.Get(ctx, podKey, pod) == nil && pod.UID != legacyUID &&
+			pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName == pvcKey.Name
+	}, 10*time.Second, 200*time.Millisecond, "invalid backup endpoint blocked Lite pod recreation")
+	require.Eventually(t, func() bool {
+		if k8sClient.Get(ctx, shardKey, legacy) != nil {
+			return false
+		}
+		c := meta.FindStatusCondition(legacy.Status.Conditions, multigresv1alpha1.ConditionUpToDate)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == "ConfigError" &&
+			strings.Contains(c.Message, "s3 endpoint") && !strings.Contains(c.Message, endpoint)
+	}, 10*time.Second, 200*time.Millisecond, "invalid backup endpoint was not reflected in status")
+	require.Eventually(t, func() bool {
+		events := &corev1.EventList{}
+		if k8sClient.List(ctx, events, client.InNamespace(shard.Namespace)) != nil {
+			return false
+		}
+		return slices.ContainsFunc(events.Items, func(e corev1.Event) bool {
+			return e.InvolvedObject.UID == shard.UID && e.Type == "Warning" && e.Reason == "ConfigError" &&
+				strings.Contains(e.Message, "s3 endpoint") && !strings.Contains(e.Message, endpoint)
+		})
+	}, 10*time.Second, 200*time.Millisecond, "invalid backup endpoint did not emit ConfigError")
+	db, err = store.GetDatabase(ctx, "testdb")
+	require.NoError(t, err)
+	require.Equal(t, endpoint, db.GetBackupLocation().GetS3().GetEndpoint())
 
 	// Deletion runs the shared handleDeletion path, which removes the pod and
 	// then the finalizer without a multiorch or PDB to wait for.

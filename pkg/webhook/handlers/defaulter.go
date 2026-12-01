@@ -251,6 +251,17 @@ func (d *MultigresClusterDefaulter) Default(ctx context.Context, obj runtime.Obj
 						Pools:             resolved.Pools,
 						PVCDeletionPolicy: pvcPolicy,
 					}
+					// Keep S3 trust settings at the level that declares them. Copying
+					// inherited trust into the stored shard would pin the old CA or
+					// verification policy when the parent changes it.
+					if resolved.Backup.S3 != nil {
+						resolved.Backup.S3.CA = nil
+						resolved.Backup.S3.VerifyTLS = nil
+						if shard.Backup != nil && shard.Backup.S3 != nil {
+							resolved.Backup.S3.CA = shard.Backup.S3.CA
+							resolved.Backup.S3.VerifyTLS = shard.Backup.S3.VerifyTLS
+						}
+					}
 					shard.Backup = resolved.Backup
 				}
 			}

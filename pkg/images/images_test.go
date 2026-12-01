@@ -90,3 +90,18 @@ func TestComplete(t *testing.T) {
 		}
 	})
 }
+
+func TestDerivePgBackRestd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ pooler, sidecar, want multigresv1alpha1.ImageRef }{
+		{"effective:1", "", "effective:1"},
+		{"effective:1", "pinned:2", "pinned:2"},
+		{"", "", ""},
+	} {
+		spec := multigresv1alpha1.ClusterImages{Multipooler: tc.pooler, PgBackRestd: tc.sidecar}
+		DerivePgBackRestd(&spec)
+		if got := FromSpec(spec).PgBackRestd; got != tc.want {
+			t.Errorf("pooler=%q sidecar=%q: got %q, want %q", tc.pooler, tc.sidecar, got, tc.want)
+		}
+	}
+}
