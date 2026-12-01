@@ -33,7 +33,8 @@ type ShardTemplateSpec struct {
 	// InitdbArgs specifies extra arguments passed to initdb during PostgreSQL
 	// data directory initialization (e.g., "--locale-provider=icu --icu-locale=en_US.UTF-8").
 	// Applied to all pool pods in shards using this template.
-	// Only takes effect when a pod initializes a new data directory.
+	// Its --wal-segsize also sets the pgBackRest sidecar WAL segment size on every
+	// reconcile and must not change after initialization.
 	// +optional
 	InitdbArgs InitdbArgs `json:"initdbArgs,omitempty"`
 

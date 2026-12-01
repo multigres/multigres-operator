@@ -26,6 +26,7 @@ import (
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/cluster-handler/controller/multigrescluster"
 	"github.com/multigres/multigres-operator/pkg/features"
+	"github.com/multigres/multigres-operator/pkg/images"
 	"github.com/multigres/multigres-operator/pkg/resolver"
 	"github.com/multigres/multigres-operator/pkg/testutil"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
@@ -171,9 +172,16 @@ func setTestPostgresPasswordSecretRef(cluster *multigresv1alpha1.MultigresCluste
 	}
 }
 
-func setTestTableGroupPostgresPasswordSecretRef(tableGroup *multigresv1alpha1.TableGroup) {
-	if tableGroup == nil || tableGroup.Spec.PostgresPasswordSecretRef.Name != "" {
-		return
+func setExpectedTableGroupDefaults(tableGroup *multigresv1alpha1.TableGroup) {
+	resolved := multigresv1alpha1.ClusterImages{Multipooler: tableGroup.Spec.Images.Multipooler}
+	images.DerivePgBackRestd(&resolved)
+	tableGroup.Spec.Images.PgBackRestd = resolved.PgBackRestd
+	tableGroup.Spec.SidecarBackupLocation = multigresv1alpha1.MergeBackupConfig(nil, tableGroup.Spec.Backup)
+	for _, shard := range tableGroup.Spec.Shards {
+		for name, pool := range shard.Pools {
+			pool.PgBackRestResources = resolver.DefaultResourcesPgBackRest()
+			shard.Pools[name] = pool
+		}
 	}
 	tableGroup.Spec.PostgresPasswordSecretRef = multigresv1alpha1.PostgresPasswordSecretRef{
 		Name: "multigres-admin-password",
@@ -1398,7 +1406,7 @@ func TestMultigresCluster_HappyPath(t *testing.T) {
 				if tg, ok := obj.(*multigresv1alpha1.TableGroup); ok {
 					hashedName := nameutil.JoinWithConstraints(nameutil.DefaultConstraints, tc.cluster.Name, string(tg.Spec.DatabaseName), string(tg.Spec.TableGroupName))
 					tg.Name = hashedName
-					setTestTableGroupPostgresPasswordSecretRef(tg)
+					setExpectedTableGroupDefaults(tg)
 				}
 			}
 

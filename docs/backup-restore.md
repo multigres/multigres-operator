@@ -12,21 +12,25 @@ Every Shard in the cluster has its own independent backup repository.
   2.  Perform Point-in-Time Recovery (PITR).
   3.  Catch up if they fall too far behind (WAL replay).
 
+## Upgrading to the native sidecar
+
+Deploy this operator release with its paired Multigres runtime and PostgreSQL images. With `imageUpdatePolicy.strategy: lazy` or pinned pre-sidecar images, the retained runtime image lacks `pgbackrestd` and the replacement pod cannot start. Acknowledge the paired image revision or update your pins as part of the same rollout.
+
 ## Supported Storage Backends
 
 ### 1. S3 (Recommended for Production)
 
 S3 (or any S3-compatible object storage) is the **only supported method for multi-cell / multi-zone clusters**.
 - **Why:** All replicas across all failure domains (zones/regions) can access the same S3 bucket.
-- **Behavior:** The operator configures all pods to read/write to the specified bucket and path.
+- **Behavior:** Each database pod’s pgBackRest sidecar uses the configured bucket and path.
 
 **S3 Credential Options** (mutually exclusive):
 
 | Option | Field | Description |
 |--------|-------|-------------|
-| **IRSA** (recommended for EKS) | `serviceAccountName` | User creates a ServiceAccount annotated with `eks.amazonaws.com/role-arn`. The EKS pod identity webhook injects OIDC tokens automatically. |
-| **Static credentials** | `credentialsSecret` + `useEnvCredentials: true` | Operator injects `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` from a K8s Secret. |
-| **EC2 instance metadata** | *(none)* | Default fallback — uses the node's IAM instance profile. |
+| **IRSA** (recommended for EKS) | `serviceAccountName` | User creates a ServiceAccount annotated with `eks.amazonaws.com/role-arn`. The EKS webhook injects web-identity credentials into the sidecar. The sidecar does not fall back to the node role. |
+| **Static credentials** | `credentialsSecret` | The operator projects `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional `AWS_SESSION_TOKEN` into the sidecar as files. |
+| **Automatic** | Neither selector | The sidecar uses web identity when both `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN` are set in its environment. Otherwise it uses pgBackRest `auto` mode for EC2 instance profile credentials from IMDS. |
 
 ```yaml
 spec:
@@ -45,10 +49,13 @@ spec:
       # Option 2: Static credentials from a Secret
       # (mutually exclusive with serviceAccountName)
       # credentialsSecret: "my-aws-secret"
-      # useEnvCredentials: true
 
       # Option 3: EC2 instance metadata (default, no fields needed)
 ```
+
+#### S3 TLS
+
+Omit `endpoint` for the AWS default, or use a bare `host[:port]` (TLS) or `https://host[:port]` for an S3-compatible service. For a private CA, set `s3.ca.secret` or `s3.ca.configMap` with its `name` and optional `key` (default `ca.crt`). The sidecar uses the configured file and refuses repository operations if it is missing; a missing CA alone does not block the pod’s startup probe. `s3.verifyTLS: false` explicitly disables certificate verification and cannot be combined with `s3.ca`.
 
 #### Repository isolation
 
@@ -68,7 +75,7 @@ Without a prefix, the repository path depends only on the database layout: `/mul
 
 ### 2. Filesystem
 
-The `filesystem` backend uses one PVC per shard. Every pooler mounts that PVC, so the shard has one backup repository.
+The `filesystem` backend uses one PVC per shard. The pgBackRest sidecar in each database pod mounts the PVC root at `/backups`. `filesystem.path` selects the repository base path: for example, `/backups/lite` uses the `lite` directory on the PVC. No backup PVC is mounted in S3 mode.
 
 > [!WARNING]
 > The PVC must support `ReadWriteMany` (RWX) when a shard has poolers in more than one cell or more than one replica. If you do not have shared RWX storage available to every cell, use S3.
@@ -85,6 +92,10 @@ spec:
         size: 10Gi
         class: "nfs-client" # Must support RWX for multi-pod shards
 ```
+
+## Database pod sidecar
+
+Both Lite and distributed pods run pgBackRest as a native sidecar, before PostgreSQL. The startup probe checks only the sidecar’s control Unix socket. The pooler requests backup and restore over that socket; PostgreSQL’s WAL commands use a separate Unix socket. TCP port 8432 is for inter-pod pgBackRest TLS, not for the sidecar API.
 
 ## pgBackRest TLS Certificates
 

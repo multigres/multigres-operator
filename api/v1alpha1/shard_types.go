@@ -95,6 +95,17 @@ type PoolSpec struct {
 	// +optional
 	Multipooler ContainerConfig `json:"multipooler,omitempty,omitzero"`
 
+	// PgBackRestResources defines the compute resource requirements of the
+	// pgBackRest sidecar container. When the field is absent or a bare `{}`,
+	// a MultigresCluster inherits it from the levels above and otherwise
+	// defaults it to requests of 100m CPU and 256Mi memory with a 1Gi memory
+	// limit and no CPU limit. A block with any member set replaces what it
+	// would inherit as a whole, and one whose members are all empty, such as
+	// `{limits: {}}`, runs the sidecar with no requests or limits. The
+	// postgres and multipooler resources follow the same rule.
+	// +optional
+	PgBackRestResources corev1.ResourceRequirements `json:"pgbackrestResources,omitempty,omitzero"`
+
 	// Affinity defines the pod's scheduling constraints.
 	// +optional
 	Affinity *corev1.Affinity `json:"affinity,omitempty"`
@@ -151,6 +162,8 @@ type ShardSpec struct {
 	GatewayClusterViews *GatewayClusterViewsConfig `json:"gatewayClusterViews,omitempty"`
 
 	// InitdbArgs specifies extra arguments for initdb, propagated from the cluster spec.
+	// Its --wal-segsize also sets the pgBackRest sidecar WAL segment size on every
+	// reconcile and must not change after initialization.
 	// +optional
 	InitdbArgs InitdbArgs `json:"initdbArgs,omitempty"`
 
@@ -204,6 +217,14 @@ type ShardSpec struct {
 	// Inherited from MultigresCluster.Spec.Backup by the resolver.
 	// +optional
 	Backup *BackupConfig `json:"backup,omitempty"`
+
+	// SidecarBackupLocation is the resolved backup location configuration.
+	// It uses the database-level backup in distributed mode and the resolved
+	// shard backup in Lite, matching the source of the topology record.
+	// The database backup location carries ca_file and skip_tls_verify into
+	// topology. The pgBackRest sidecar mounts a configured CA at S3CAFilePath.
+	// +optional
+	SidecarBackupLocation *BackupConfig `json:"sidecarBackupLocation,omitempty"`
 
 	// TopologyPruning controls whether stale topology entries are pruned.
 	// Inherited from MultigresCluster.
@@ -276,6 +297,10 @@ type ShardImages struct {
 
 	// Postgres is the image for the postgres database.
 	Postgres ImageRef `json:"postgres"`
+
+	// PgBackRestd is the resolved pgBackRest sidecar image.
+	// +optional
+	PgBackRestd ImageRef `json:"pgbackrestd,omitempty"`
 }
 
 // ============================================================================

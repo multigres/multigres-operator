@@ -98,14 +98,14 @@ func (r *ShardReconciler) backupStorageClassGated(
 }
 
 func backupFilesystemStorageClassName(shard *multigresv1alpha1.Shard) string {
-	if shard.Spec.Backup == nil ||
-		shard.Spec.Backup.Type != multigresv1alpha1.BackupTypeFilesystem {
+	backup := sidecarLocation(shard)
+	if backup.Type != multigresv1alpha1.BackupTypeFilesystem {
 		return ""
 	}
-	if shard.Spec.Backup.Filesystem == nil {
+	if backup.Filesystem == nil {
 		return ""
 	}
-	return shard.Spec.Backup.Filesystem.Storage.Class
+	return backup.Filesystem.Storage.Class
 }
 
 func (r *ShardReconciler) validateStorageClassExists(

@@ -139,7 +139,7 @@ func (r *ShardReconciler) reconcileCellMaintenanceSurge(
 		}
 	}
 
-	needsNewSurge := !hasSurge &&
+	needsNewSurge := !rollout.holdReplacements && !hasSurge &&
 		readyCount <= 1 &&
 		(localExplicitRequest || localInternalTrigger)
 	if needsNewSurge {
