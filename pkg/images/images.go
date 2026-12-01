@@ -125,11 +125,13 @@ func FromSpec(spec multigresv1alpha1.ClusterImages) multigresv1alpha1.ComponentI
 		MultiadminWeb: spec.MultiadminWeb,
 		Multiorch:     spec.Multiorch,
 		Multipooler:   spec.Multipooler,
+		PgBackRestd:   spec.PgBackRestd,
 		Multigateway:  spec.Multigateway,
 	}
 }
 
-// IsComplete reports whether every component image in the set is non-empty.
+// IsComplete reports whether the six defaultable images are set. PgBackRestd
+// is derived per cluster and is not part of the default revision.
 // A recorded applied set is only trustworthy when complete: a partial set
 // would resolve some components from the record and silently drop the rest
 // to compiled-in fallbacks.
@@ -162,5 +164,17 @@ func Complete(spec *multigresv1alpha1.ClusterImages, defaults multigresv1alpha1.
 	}
 	if spec.Multigateway == "" {
 		spec.Multigateway = defaults.Multigateway
+	}
+}
+
+// DerivePgBackRestd sets an unset pgbackrestd image to the Multipooler image
+// of the same resolved set. The sidecar and multipooler talk over a versioned
+// connect API and an argv allowlist, so they must be the same multigres build:
+// it follows multipooler through every resolution (pinned, lazy record,
+// default) and never moves on its own. An explicit value is left untouched.
+// Call it after Complete.
+func DerivePgBackRestd(spec *multigresv1alpha1.ClusterImages) {
+	if spec.PgBackRestd == "" {
+		spec.PgBackRestd = spec.Multipooler
 	}
 }

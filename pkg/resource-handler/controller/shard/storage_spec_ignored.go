@@ -228,7 +228,7 @@ func storageWantFor(
 	}
 
 	if pvc.Name != BuildSharedBackupPVCName(shard) ||
-		(shard.Spec.Backup != nil && shard.Spec.Backup.Type == multigresv1alpha1.BackupTypeS3) {
+		sidecarLocation(shard).Type == multigresv1alpha1.BackupTypeS3 {
 		return pvcStorageWant{}, false, nil
 	}
 	desired, err := BuildSharedBackupPVC(shard, false, nil)

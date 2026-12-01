@@ -212,17 +212,11 @@ func (r *ShardReconciler) reconcilePgBackRestCerts(
 	ctx context.Context,
 	shard *multigresv1alpha1.Shard,
 ) error {
-	if shard.Spec.Backup == nil {
-		return nil
-	}
-
 	// User-provided Secret: validate via uncached API reader.
 	// We use APIReader instead of the cached client because the informer cache
 	// only stores operator-labeled Secrets, making external Secrets (e.g.,
 	// cert-manager) invisible to the cached r.Get().
-	if shard.Spec.Backup.PgBackRestTLS != nil &&
-		shard.Spec.Backup.PgBackRestTLS.SecretName != "" {
-		secretName := shard.Spec.Backup.PgBackRestTLS.SecretName
+	if secretName := sidecarTLSSecretName(shard); secretName != "" {
 		secret := &corev1.Secret{}
 		if err := r.APIReader.Get(ctx, types.NamespacedName{
 			Name:      secretName,
@@ -285,11 +279,12 @@ func (r *ShardReconciler) reconcileBackupCipherSecret(
 	ctx context.Context,
 	shard *multigresv1alpha1.Shard,
 ) error {
-	if shard.Spec.Backup == nil || shard.Spec.Backup.Encryption == nil {
+	encryption := sidecarEncryption(shard)
+	if encryption == nil {
 		return nil
 	}
 
-	secretName := shard.Spec.Backup.Encryption.SecretName
+	secretName := encryption.SecretName
 	if secretName == "" {
 		return fmt.Errorf(
 			"pgbackrest cipher key secret name is required when encryption is enabled",
@@ -326,7 +321,7 @@ func (r *ShardReconciler) reconcileSharedBackupPVC(
 ) error {
 	// S3 backups use object storage; no shared PVC is needed.
 	// TODO: Consider cleaning up orphaned backup PVCs when migrating from filesystem to S3.
-	if shard.Spec.Backup != nil && shard.Spec.Backup.Type == multigresv1alpha1.BackupTypeS3 {
+	if sidecarLocation(shard).Type == multigresv1alpha1.BackupTypeS3 {
 		return nil
 	}
 
@@ -346,6 +341,9 @@ func (r *ShardReconciler) reconcileSharedBackupPVC(
 	err = r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	switch {
 	case errors.IsNotFound(err):
+		if shard.Spec.SidecarBackupLocation == nil {
+			return nil
+		}
 	case err != nil:
 		return fmt.Errorf("failed to get shared backup PVC: %w", err)
 	case pvcutil.IsTerminating(existing):

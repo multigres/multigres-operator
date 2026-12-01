@@ -156,6 +156,7 @@ func TestShardReconciliation(t *testing.T) {
 					TableGroupName: "default",
 					ShardName:      "0",
 					Images: multigresv1alpha1.ShardImages{
+						PgBackRestd: "example/pgbackrestd:envtest",
 						Multiorch:   "ghcr.io/multigres/multigres:main",
 						Multipooler: "ghcr.io/multigres/multigres:main",
 						Postgres:    "postgres:17",
@@ -178,7 +179,7 @@ func TestShardReconciliation(t *testing.T) {
 							},
 						},
 					},
-					Backup: &multigresv1alpha1.BackupConfig{
+					SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 						Type:       multigresv1alpha1.BackupTypeFilesystem,
 						Filesystem: &multigresv1alpha1.FilesystemBackupConfig{Path: "/backups", Storage: multigresv1alpha1.StorageSpec{Size: "10Gi"}},
 					},
@@ -411,6 +412,7 @@ func TestShardReconciliation(t *testing.T) {
 						Key:  shardcontroller.PostgresInitSecretsFileName,
 					},
 					Images: multigresv1alpha1.ShardImages{
+						PgBackRestd: "example/pgbackrestd:envtest",
 						Multiorch:   "ghcr.io/multigres/multigres:main",
 						Multipooler: "ghcr.io/multigres/multigres:main",
 						Postgres:    "postgres:17",
@@ -433,7 +435,7 @@ func TestShardReconciliation(t *testing.T) {
 							},
 						},
 					},
-					Backup: &multigresv1alpha1.BackupConfig{
+					SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 						Type:       multigresv1alpha1.BackupTypeFilesystem,
 						Filesystem: &multigresv1alpha1.FilesystemBackupConfig{Path: "/backups", Storage: multigresv1alpha1.StorageSpec{Size: "10Gi"}},
 					},
@@ -574,6 +576,7 @@ func TestShardReconciliation(t *testing.T) {
 						WhenScaled:  multigresv1alpha1.DeletePVCRetentionPolicy,
 					},
 					Images: multigresv1alpha1.ShardImages{
+						PgBackRestd: "example/pgbackrestd:envtest",
 						Multiorch:   "ghcr.io/multigres/multigres:main",
 						Multipooler: "ghcr.io/multigres/multigres:main",
 						Postgres:    "postgres:17",
@@ -596,7 +599,7 @@ func TestShardReconciliation(t *testing.T) {
 							},
 						},
 					},
-					Backup: &multigresv1alpha1.BackupConfig{
+					SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 						Type:       multigresv1alpha1.BackupTypeFilesystem,
 						Filesystem: &multigresv1alpha1.FilesystemBackupConfig{Path: "/backups", Storage: multigresv1alpha1.StorageSpec{Size: "10Gi"}},
 					},
@@ -735,6 +738,7 @@ func TestShardReconciliation(t *testing.T) {
 					TableGroupName: "default",
 					ShardName:      "0",
 					Images: multigresv1alpha1.ShardImages{
+						PgBackRestd: "example/pgbackrestd:envtest",
 						Multiorch:   "ghcr.io/multigres/multigres:main",
 						Multipooler: "ghcr.io/multigres/multigres:main",
 						Postgres:    "postgres:17",
@@ -757,7 +761,7 @@ func TestShardReconciliation(t *testing.T) {
 							},
 						},
 					},
-					Backup: &multigresv1alpha1.BackupConfig{
+					SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 						Type:       multigresv1alpha1.BackupTypeFilesystem,
 						Filesystem: &multigresv1alpha1.FilesystemBackupConfig{Path: "/backups", Storage: multigresv1alpha1.StorageSpec{Size: "10Gi"}},
 					},
@@ -1185,7 +1189,7 @@ func TestShardReconciliation(t *testing.T) {
 					}
 
 					// Shared backup PVC is per-shard, not per-pod or per-cell.
-					if tc.shard.Spec.Backup != nil && tc.shard.Spec.Backup.Type == multigresv1alpha1.BackupTypeFilesystem && !backupPVCAdded {
+					if !backupPVCAdded {
 						backupPVC, err := shardcontroller.BuildSharedBackupPVC(tc.shard, shardcontroller.ShouldDeleteShardLevelPVCOnRemoval(tc.shard), mgr.GetScheme())
 						if err != nil {
 							t.Fatalf("Failed to build backup pvc: %v", err)
@@ -1321,6 +1325,7 @@ func TestReconcileDeletions(t *testing.T) {
 				Cells: []multigresv1alpha1.CellName{"zone1"},
 			},
 			Images: multigresv1alpha1.ShardImages{
+				PgBackRestd: "example/pgbackrestd:envtest",
 				Multiorch:   "ghcr.io/multigres/multigres:main",
 				Multipooler: "ghcr.io/multigres/multigres:main",
 				Postgres:    "postgres:17",
@@ -1340,7 +1345,7 @@ func TestReconcileDeletions(t *testing.T) {
 					},
 				},
 			},
-			Backup: &multigresv1alpha1.BackupConfig{
+			SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 				Type:       multigresv1alpha1.BackupTypeFilesystem,
 				Filesystem: &multigresv1alpha1.FilesystemBackupConfig{Path: "/backups", Storage: multigresv1alpha1.StorageSpec{Size: "10Gi"}},
 			},
@@ -1466,6 +1471,7 @@ func TestShardReconciliation_DanglingPostgresInitSecretsRef(t *testing.T) {
 				Cells: []multigresv1alpha1.CellName{"zone1"},
 			},
 			Images: multigresv1alpha1.ShardImages{
+				PgBackRestd: "example/pgbackrestd:envtest",
 				Multiorch:   "ghcr.io/multigres/multigres:main",
 				Multipooler: "ghcr.io/multigres/multigres:main",
 				Postgres:    "postgres:17",
@@ -1605,6 +1611,7 @@ func testReloadVsRestartRollout(
 				Cells: []multigresv1alpha1.CellName{"zone1"},
 			},
 			Images: multigresv1alpha1.ShardImages{
+				PgBackRestd: "example/pgbackrestd:envtest",
 				Multiorch:   "ghcr.io/multigres/multigres:main",
 				Multipooler: "ghcr.io/multigres/multigres:main",
 				Postgres:    "postgres:17",
@@ -1621,7 +1628,7 @@ func testReloadVsRestartRollout(
 					Storage:         multigresv1alpha1.StorageSpec{Size: "10Gi"},
 				},
 			},
-			Backup: &multigresv1alpha1.BackupConfig{
+			SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 				Type: multigresv1alpha1.BackupTypeFilesystem,
 				Filesystem: &multigresv1alpha1.FilesystemBackupConfig{
 					Path:    "/backups",
@@ -2050,6 +2057,7 @@ func newMetricsCleanupShard(name, shardName string) *multigresv1alpha1.Shard {
 				Cells: []multigresv1alpha1.CellName{"zone1"},
 			},
 			Images: multigresv1alpha1.ShardImages{
+				PgBackRestd: "example/pgbackrestd:envtest",
 				Multiorch:   "ghcr.io/multigres/multigres:main",
 				Multipooler: "ghcr.io/multigres/multigres:main",
 				Postgres:    "postgres:17",
@@ -2199,6 +2207,7 @@ func gatingTestShard(name, clusterName string) *multigresv1alpha1.Shard {
 				Cells: []multigresv1alpha1.CellName{"zone1"},
 			},
 			Images: multigresv1alpha1.ShardImages{
+				PgBackRestd: "example/pgbackrestd:envtest",
 				Multiorch:   "ghcr.io/multigres/multigres:main",
 				Multipooler: "ghcr.io/multigres/multigres:main",
 				Postgres:    "postgres:17",

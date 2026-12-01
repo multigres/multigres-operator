@@ -249,12 +249,12 @@ The parameter catalog is generated from PostgreSQL 17's `guc_tables.c` and bundl
 
 |                      | `postgresConfig`                | `initdbArgs`                                             |
 | :------------------- | :------------------------------ | :------------------------------------------------------- |
-| **When it applies**  | Every server start              | First initialization only                                |
+| **When it applies**  | Every server start              | Initialization; WAL size also configures the sidecar                                |
 | **What it controls** | Runtime PostgreSQL parameters   | Data directory initialization options (locale, encoding) |
 | **Type**             | Key/value map (per-key merge)   | Single string (replacement)                              |
 | **Use case**         | Tuning performance, connections | Setting ICU locale, encoding at init time                |
 
-Use `initdbArgs` for one-time initialization options and `postgresConfig` for ongoing runtime tuning.
+Use `postgresConfig` for ongoing runtime tuning. The `--wal-segsize` in `initdbArgs` also configures the pgBackRest sidecar on every reconcile; do not change it after initialization.
 
 ## Legacy: postgresConfigRef
 
