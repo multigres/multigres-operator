@@ -106,7 +106,7 @@ func (r *ShardReconciler) handleDeletion(
 	for i := range podList.Items {
 		pod := &podList.Items[i]
 		if pod.DeletionTimestamp.IsZero() {
-			if err := r.Delete(ctx, pod); err != nil && !errors.IsNotFound(err) {
+			if err := r.deleteObservedPod(ctx, pod); err != nil && !errors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("failed to delete pod %s: %w", pod.Name, err)
 			}
 			blocking++
@@ -414,7 +414,7 @@ func (r *ShardReconciler) handlePendingDeletion(
 		case metadata.DrainStateReadyForDeletion:
 			// Pod is fully drained, delete it.
 			logger.Info("Deleting drained pod during PendingDeletion", "pod", pod.Name)
-			if err := r.Delete(ctx, pod); err != nil && !errors.IsNotFound(err) {
+			if err := r.deleteObservedPod(ctx, pod); err != nil && !errors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf(
 					"failed to delete drained pod %s: %w", pod.Name, err)
 			}

@@ -111,6 +111,55 @@ func TestBackupStatus(t *testing.T) {
 		return cond.ObservedGeneration
 	}
 
+	t.Run("stale snapshot cannot change an unchanged rollout timestamp", func(t *testing.T) {
+		get := newShard(t, "rollout-timestamp")
+		ctx := t.Context()
+		shard := get()
+		shard.Status.Phase = multigresv1alpha1.PhaseHealthy
+		require.NoError(t, r.patchStatus(ctx, shard, ""))
+		set := func(cond metav1.Condition) {
+			_, err := r.applyPartialStatus(
+				ctx,
+				shard,
+				partialStatus{Conditions: []metav1.Condition{cond}},
+				ownership.ManagerShardRollout,
+				"",
+			)
+			require.NoError(t, err)
+		}
+		set(metav1.Condition{
+			Type:               rollingUpdateCondition,
+			Status:             metav1.ConditionFalse,
+			Reason:             "PodsUpToDate",
+			Message:            "current",
+			LastTransitionTime: metav1.NewTime(time.Unix(100, 0)),
+		})
+		stale := get()
+		before := meta.FindStatusCondition(stale.Status.Conditions, rollingUpdateCondition).
+			DeepCopy()
+		want := metav1.Condition{
+			Type:               rollingUpdateCondition,
+			Status:             metav1.ConditionTrue,
+			Reason:             "RolloutBlocked",
+			Message:            "insufficient remainder",
+			LastTransitionTime: metav1.NewTime(time.Unix(200, 0)),
+		}
+		set(want)
+		rv := get().ResourceVersion
+		rollout := &shardRolloutTracker{generation: shard.Generation, blocked: want.Message}
+		rollout.notePool("primary", 1, true)
+		require.NoError(t, r.reconcileDisruption(ctx, stale, renderedConfig{}, rollout, before))
+		live := get()
+		require.Equal(
+			t,
+			rv,
+			live.ResourceVersion,
+			"an identical live verdict should not be written",
+		)
+		got := meta.FindStatusCondition(live.Status.Conditions, rollingUpdateCondition)
+		require.True(t, want.LastTransitionTime.Equal(&got.LastTransitionTime))
+	})
+
 	// A pass starting from a cached Shard older than the verdict the previous
 	// pass wrote must not put the older verdict back: were it to, the next
 	// pass would write the newer one again, and BackupHealthy's
@@ -212,7 +261,7 @@ func TestBackupStatus(t *testing.T) {
 				return store, nil
 			},
 		}
-		_, err := rr.reconcileDataPlane(ctx, get(), renderedConfig{})
+		_, err := rr.reconcileDataPlane(ctx, get(), renderedConfig{}, &shardRolloutTracker{})
 		require.NoError(t, err)
 		cond := meta.FindStatusCondition(get().Status.Conditions, backuphealth.ConditionHealthy)
 		require.NotNil(t, cond)
@@ -286,7 +335,12 @@ func TestBackupStatus(t *testing.T) {
 				client: rpcclient.NewFakeClient(),
 				err:    errors.New("certificate not issued"),
 			})
-			_, err := rr.reconcileDataPlane(t.Context(), get(), renderedConfig{})
+			_, err := rr.reconcileDataPlane(
+				t.Context(),
+				get(),
+				renderedConfig{},
+				&shardRolloutTracker{},
+			)
 			require.NoError(t, err)
 			got := get()
 			handedOver(t, got)
@@ -303,7 +357,12 @@ func TestBackupStatus(t *testing.T) {
 		t.Run("without a primary to list backups from", func(t *testing.T) {
 			get := legacy(t, "upgrade-no-primary")
 			rr := reconciler(t, poolerclient.Static(rpcclient.NewFakeClient()))
-			_, err := rr.reconcileDataPlane(t.Context(), get(), renderedConfig{})
+			_, err := rr.reconcileDataPlane(
+				t.Context(),
+				get(),
+				renderedConfig{},
+				&shardRolloutTracker{},
+			)
 			require.NoError(t, err)
 			got := get()
 			handedOver(t, got)

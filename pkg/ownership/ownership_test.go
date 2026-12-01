@@ -71,7 +71,7 @@ func TestOwnerOf(t *testing.T) {
 
 func TestManagersSortedAndDistinct(t *testing.T) {
 	m := Managers()
-	require.Len(t, m, 11)
+	require.Len(t, m, 12)
 	require.True(t, slices.IsSorted(m))
 	require.Len(t, slices.Compact(slices.Clone(m)), len(m))
 }

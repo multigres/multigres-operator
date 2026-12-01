@@ -205,6 +205,12 @@ var Fields = []Field{
 		Manager: ManagerShardGuard,
 		Class:   Observation,
 	},
+	{
+		Kind:    kindShard,
+		Path:    `.status.conditions[type="RollingUpdate"]`,
+		Manager: ManagerShardRollout,
+		Class:   Observation,
+	},
 	// shard/status.go updateStatus turns False into Degraded and Unknown into
 	// Progressing. posture.go Apply preserves a confirmed False until a complete
 	// observation, and the shard controller requeues to perform that observation.
@@ -267,7 +273,7 @@ var Fields = []Field{
 	{Kind: kindShard, Path: ".status.readyReplicas", Manager: ManagerShard, Class: Observation},
 
 	// Pod
-	// reconcile_pool_pods.go podTopoDrifted and disruption.go canStartDisruption
+	// reconcile_pool_pods.go podTopoDrifted and disruption.go observeDisruption
 	// read this through Pod readiness. A missing value blocks disruption and permits
 	// replacement of a drifted pod; reconcilePoolerReadiness refreshes it from pooler status.
 	{
