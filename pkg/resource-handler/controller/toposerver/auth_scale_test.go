@@ -108,10 +108,6 @@ func TestDesiredEtcdGrantsRefuseFallbackRoots(t *testing.T) {
 func TestTopologyAuthStandaloneServerActivatesWithoutTenants(t *testing.T) {
 	r, ts, cluster, auth := authReconcileFixture(t)
 	require.NoError(t, r.Delete(t.Context(), cluster))
-	r.MaintenanceClientFactory = func(context.Context, *api.TopoServer) (EtcdMaintenanceClient, error) {
-		return &authGrantMaintenance{fakeEtcdAuth: auth}, nil
-	}
-
 	ready, err := r.reconcileTopologyAuth(t.Context(), ts)
 	require.NoError(t, err)
 	require.True(t, ready)

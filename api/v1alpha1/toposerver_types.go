@@ -87,11 +87,14 @@ func (a *TopoServerAuthSpec) IsEnabled() bool {
 
 // TopoServerStatus defines the observed state of TopoServer.
 type TopoServerStatus struct {
-	// AuthEnabled records successful authorization activation and remains true
-	// through subsequent reconciliation failures. AuthorizationReady reports
-	// whether the current desired grants have been reconciled.
+	// AuthEnabled records observed authorization activation. It is cleared when
+	// etcd reports authorization disabled, so the listener is fenced again.
 	// +optional
 	AuthEnabled bool `json:"authEnabled,omitempty"`
+	// AuthBootstrapClusterID records the prepared etcd cluster before AuthEnable,
+	// so activation can be confirmed even if the final status write is lost.
+	// +optional
+	AuthBootstrapClusterID string `json:"authBootstrapClusterID,omitempty"`
 
 	// AuthIdentities lists the etcd users the controller manages. The
 	// controller writes it before changing etcd, so it can delete users left

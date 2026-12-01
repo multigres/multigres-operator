@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ const (
 type etcdAuthClient interface {
 	AuthStatus(context.Context) (*clientv3.AuthStatusResponse, error)
 	AuthEnable(context.Context) (*clientv3.AuthEnableResponse, error)
+	UserList(context.Context) (*clientv3.AuthUserListResponse, error)
 	UserGet(context.Context, string) (*clientv3.AuthUserGetResponse, error)
 	UserDelete(context.Context, string) (*clientv3.AuthUserDeleteResponse, error)
 	UserAddWithOptions(
@@ -140,15 +142,6 @@ func (r *TopoServerReconciler) reconcileEtcdIdentities(
 	if err := r.saveAuthIdentities(ctx, ts, tracked, clusters); err != nil {
 		return err
 	}
-	if auth == nil {
-		var closeClient func()
-		var err error
-		auth, closeClient, err = r.openEtcdAuth(ctx, ts)
-		if err != nil {
-			return err
-		}
-		defer closeClient()
-	}
 	result, err := reconcileEtcdAuth(ctx, auth, desired, previous, authPassOptions{
 		continueOnError: ts.Status.AuthEnabled,
 		identityTimeout: authIdentityTimeout,
@@ -156,6 +149,9 @@ func (r *TopoServerReconciler) reconcileEtcdIdentities(
 		verified:        r.authVerified,
 		server:          client.ObjectKeyFromObject(ts),
 		uid:             ts.UID,
+		beforeEnable: func(ctx context.Context) error {
+			return r.saveAuthActivation(ctx, ts, false, etcdAuthClusterID(status))
+		},
 		confirmRangeRemoval: func(ctx context.Context, grant etcdIdentityGrant) error {
 			recorded := priorClusters[grant.Name]
 			if recorded == "" && slices.Contains(previous, grant.Name) {
@@ -195,20 +191,28 @@ func (r *TopoServerReconciler) reconcileEtcdIdentities(
 	return nil
 }
 
-func (r *TopoServerReconciler) openEtcdAuth(
+func (r *TopoServerReconciler) saveAuthActivation(
 	ctx context.Context,
 	ts *multigresv1alpha1.TopoServer,
-) (etcdAuthClient, func(), error) {
-	c, err := r.maintenanceClient(ctx, ts)
-	if err != nil {
-		return nil, nil, err
+	enabled bool,
+	bootstrapClusterID string,
+) error {
+	if ts.Status.AuthEnabled == enabled && ts.Status.AuthBootstrapClusterID == bootstrapClusterID {
+		return nil
 	}
-	auth, ok := c.(etcdAuthClient)
-	if !ok {
-		c.Close()
-		return nil, nil, fmt.Errorf("etcd client does not support authorization")
+	patch := ts.DeepCopy()
+	patch.Status.AuthEnabled = enabled
+	patch.Status.AuthBootstrapClusterID = bootstrapClusterID
+	if err := r.Status().Patch(
+		ctx, patch, client.MergeFromWithOptions(ts, client.MergeFromWithOptimisticLock{}),
+		client.FieldOwner(ownership.ManagerTopoServer),
+	); err != nil {
+		return fmt.Errorf("recording etcd activation state: %w", err)
 	}
-	return auth, c.Close, nil
+	ts.ResourceVersion = patch.ResourceVersion
+	ts.Status.AuthEnabled = enabled
+	ts.Status.AuthBootstrapClusterID = bootstrapClusterID
+	return nil
 }
 
 // identityFailuresError reports identities left unreconciled in an
@@ -284,6 +288,7 @@ type authPassOptions struct {
 	verified            *authVerifyCache
 	server              types.NamespacedName
 	uid                 types.UID
+	beforeEnable        func(context.Context) error
 	confirmRangeRemoval func(context.Context, etcdIdentityGrant) error
 }
 
@@ -316,6 +321,11 @@ func reconcileEtcdAuth(
 		if status == nil {
 			var err error
 			if status, err = readEtcdAuthStatus(ctx, c); err != nil {
+				return err
+			}
+		}
+		if !status.Enabled {
+			if err := resetEtcdBootstrapUsers(ctx, c, desired, previous); err != nil {
 				return err
 			}
 		}
@@ -386,6 +396,11 @@ func reconcileEtcdAuth(
 	}
 	if !status.Enabled {
 		if err := opts.run(ctx, func(ctx context.Context) error {
+			if opts.beforeEnable != nil {
+				if err := opts.beforeEnable(ctx); err != nil {
+					return err
+				}
+			}
 			if _, err := c.AuthEnable(ctx); err != nil {
 				return fmt.Errorf("enabling etcd auth: %w", err)
 			}
@@ -397,6 +412,37 @@ func reconcileEtcdAuth(
 	return result, nil
 }
 
+func resetEtcdBootstrapUsers(
+	ctx context.Context,
+	c etcdAuthClient,
+	desired []etcdIdentityGrant,
+	previous []string,
+) error {
+	users, err := c.UserList(ctx)
+	if err != nil {
+		return fmt.Errorf("listing etcd users before activation: %w", err)
+	}
+	allowed := map[string]bool{"root": true, operatorEtcdUsername: true}
+	for _, grant := range desired {
+		allowed[grant.Name] = true
+	}
+	for _, name := range previous {
+		allowed[name] = true
+	}
+	for _, name := range users.Users {
+		if !allowed[name] {
+			return fmt.Errorf("unexpected etcd user %q before activation", name)
+		}
+	}
+	// UserGet exposes roles only. Recreate known users to guarantee they are passwordless.
+	for _, name := range users.Users {
+		if _, err := c.UserDelete(ctx, name); err != nil {
+			return fmt.Errorf("resetting etcd user %q before activation: %w", name, err)
+		}
+	}
+	return nil
+}
+
 func readEtcdAuthStatus(
 	ctx context.Context,
 	c etcdAuthClient,
@@ -406,6 +452,13 @@ func readEtcdAuthStatus(
 		return nil, fmt.Errorf("reading etcd auth status: %w", err)
 	}
 	return status, nil
+}
+
+func etcdAuthClusterID(status *clientv3.AuthStatusResponse) string {
+	if status.Header == nil || status.Header.ClusterId == 0 {
+		return ""
+	}
+	return strconv.FormatUint(status.Header.ClusterId, 16)
 }
 
 func deleteEtcdIdentity(ctx context.Context, c etcdAuthClient, identity string) error {

@@ -32,12 +32,10 @@ func BuildServingCertificate(
 	// Verification is done against the SANs, so a common name truncated to
 	// the X.509 limit costs nothing here. That is the opposite of the client
 	// credential, whose common name is the identity being authorized.
-	commonName := serviceFQDN(toposerver.Name, toposerver.Namespace)
-
 	return certs.Build(toposerver, scheme, certs.Spec{
 		Name:       multigresv1alpha1.TopoServerCertName(toposerver.Name),
 		SecretName: multigresv1alpha1.TopoServerCertSecretName(toposerver.Name),
-		CommonName: commonName,
+		CommonName: servingCommonName(toposerver),
 		DNSNames:   servingDNSNames(toposerver.Name, toposerver.Namespace),
 		// etcd peer connections are mutual, so each member presents this
 		// certificate as a client to the members it dials as well.
@@ -51,9 +49,15 @@ func BuildServingCertificate(
 	})
 }
 
+func servingCommonName(ts *multigresv1alpha1.TopoServer) string {
+	return certs.TruncateCommonName(serviceFQDN(ts.Name, ts.Namespace))
+}
+
 // adminSPIFFEPath is the operator's own identity in the SPIFFE URI SAN. The
 // common name stays operatorEtcdUsername because etcd reads usernames from it.
 const adminSPIFFEPath = "cp/multigres-operator"
+
+const adminBootstrapDNSName = "multigres-operator.topology-bootstrap.invalid"
 
 // BuildAdminCertificate constructs the operator's etcd administrator
 // Certificate for one issuer. It lives in the operator's namespace with no
@@ -66,7 +70,7 @@ func BuildAdminCertificate(
 		Name:       multigresv1alpha1.TopoAdminCertName(topology.AdminIssuerKind, issuerName),
 		SecretName: multigresv1alpha1.TopoAdminCertSecretName(topology.AdminIssuerKind, issuerName),
 		CommonName: operatorEtcdUsername,
-		DNSNames:   []any{},
+		DNSNames:   []any{adminBootstrapDNSName},
 		URIs:       []any{certs.SPIFFEURI(trustDomain, adminSPIFFEPath)},
 		Usages:     []any{"digital signature", "key encipherment", "client auth"},
 		IssuerName: issuerName,

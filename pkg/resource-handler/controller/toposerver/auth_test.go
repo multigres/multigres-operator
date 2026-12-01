@@ -3,6 +3,7 @@ package toposerver
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -57,6 +58,10 @@ func (f *fakeEtcdAuth) RoleDelete(
 
 func newFakeEtcdAuth() *fakeEtcdAuth {
 	return &fakeEtcdAuth{users: map[string][]string{}, roles: map[string][]*authpb.Permission{}}
+}
+
+func (f *fakeEtcdAuth) UserList(context.Context) (*clientv3.AuthUserListResponse, error) {
+	return &clientv3.AuthUserListResponse{Users: slices.Sorted(maps.Keys(f.users))}, nil
 }
 
 func (f *fakeEtcdAuth) AuthStatus(context.Context) (*clientv3.AuthStatusResponse, error) {

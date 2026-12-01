@@ -14,7 +14,8 @@ import (
 // AuthManaged reports whether authorization was requested or has persisted
 // controller state that must continue to be reconciled.
 func AuthManaged(ts *multigresv1alpha1.TopoServer) bool {
-	return ts.Spec.Auth.IsEnabled() || ts.Status.AuthEnabled || len(ts.Status.AuthIdentities) != 0
+	return ts.Spec.Auth.IsEnabled() || ts.Status.AuthEnabled ||
+		ts.Status.AuthBootstrapClusterID != "" || len(ts.Status.AuthIdentities) != 0
 }
 
 // AdminIssuerKind is the kind of every topology issuer. The operator issues

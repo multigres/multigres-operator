@@ -1453,11 +1453,15 @@ spec:
           status:
             description: TopoServerStatus defines the observed state of TopoServer.
             properties:
+              authBootstrapClusterID:
+                description: |-
+                  AuthBootstrapClusterID records the prepared etcd cluster before AuthEnable,
+                  so activation can be confirmed even if the final status write is lost.
+                type: string
               authEnabled:
                 description: |-
-                  AuthEnabled records successful authorization activation and remains true
-                  through subsequent reconciliation failures. AuthorizationReady reports
-                  whether the current desired grants have been reconciled.
+                  AuthEnabled records observed authorization activation. It is cleared when
+                  etcd reports authorization disabled, so the listener is fenced again.
                 type: boolean
               authIdentities:
                 description: |-

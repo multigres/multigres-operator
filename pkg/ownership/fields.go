@@ -158,10 +158,12 @@ var Fields = []Field{
 		Class:   Gate,
 	},
 	{Kind: kindTopoServer, Path: conditionsOwner, Manager: ManagerTopoServer, Class: Observation},
-	// auth.go makes successful authorization activation sticky, while
-	// toposerver_controller.go updateStatus uses it to gate initial readiness.
-	// AuthorizationReady reports the current reconciliation without resetting it.
+	// Authorization activation gates the client listener and readiness.
 	{Kind: kindTopoServer, Path: ".status.authEnabled", Manager: ManagerTopoServer, Class: Gate},
+	{
+		Kind: kindTopoServer, Path: ".status.authBootstrapClusterID",
+		Manager: ManagerTopoServer, Class: WorkflowMemory,
+	},
 	// auth.go records identities before granting access and retains them on errors;
 	// later reconciles prune removed identities before shrinking this list.
 	{

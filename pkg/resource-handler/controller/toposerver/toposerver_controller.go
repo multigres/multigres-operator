@@ -210,6 +210,7 @@ func (r *TopoServerReconciler) Reconcile(
 		childSpan.End()
 	}
 
+	authWasEnabled := toposerver.Status.AuthEnabled
 	authReady, authErr := r.reconcileTopologyAuth(ctx, toposerver)
 
 	// Reconcile PodDisruptionBudget
@@ -266,7 +267,7 @@ func (r *TopoServerReconciler) Reconcile(
 	if authErr != nil {
 		return ctrl.Result{}, authErr
 	}
-	if !authReady {
+	if !authReady || authWasEnabled != toposerver.Status.AuthEnabled {
 		return ctrl.Result{RequeueAfter: statusRecheckDelay}, nil
 	}
 	// A TopoServer has converged once it is Healthy and its grants are in place.
@@ -490,7 +491,6 @@ func (r *TopoServerReconciler) updateStatus(
 			Namespace: toposerver.Namespace,
 		},
 		Status: multigresv1alpha1.TopoServerStatus{
-			AuthEnabled:        toposerver.Status.AuthEnabled,
 			AuthIdentities:     toposerver.Status.AuthIdentities,
 			Phase:              toposerver.Status.Phase,
 			Message:            toposerver.Status.Message,

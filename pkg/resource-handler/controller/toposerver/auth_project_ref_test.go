@@ -1,7 +1,6 @@
 package toposerver
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,19 +24,12 @@ func requireAuthorizationMessage(t *testing.T, ts *api.TopoServer, contains ...s
 func TestTopologyAuthRefusesClusterWithoutProjectRefBeforeActivation(t *testing.T) {
 	r, ts, _, auth := authReconcileFixture(t)
 	require.NoError(t, r.Create(t.Context(), fallbackRootCluster("tenants", "noref")))
-	clients := 0
-	factory := r.MaintenanceClientFactory
-	r.MaintenanceClientFactory = func(ctx context.Context, ts *api.TopoServer) (EtcdMaintenanceClient, error) {
-		clients++
-		return factory(ctx, ts)
-	}
 
 	ready, err := r.reconcileTopologyAuth(t.Context(), ts)
 	require.ErrorContains(t, err, "tenants/noref")
 	require.ErrorContains(t, err, metadata.AnnotationProjectRef)
 	require.False(t, ready)
 	require.False(t, ts.Status.AuthEnabled)
-	require.Zero(t, clients, "nothing may be written to etcd")
 	require.Empty(t, auth.mutations)
 	require.Empty(t, ts.Status.AuthIdentities, "not even the cluster that has a ref is tracked")
 	requireAuthorizationCondition(t, ts, metav1.ConditionFalse, "ProjectRefRequired")

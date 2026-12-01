@@ -158,6 +158,13 @@ func TestBuildAdminCertificate(t *testing.T) {
 			t.Errorf("%s = %q, want %q", path, got, want)
 		}
 	}
+	dnsNames, _, _ := unstructured.NestedSlice(certificate.Object, "spec", "dnsNames")
+	if diff := cmp.Diff(
+		[]any{"multigres-operator.topology-bootstrap.invalid"},
+		dnsNames,
+	); diff != "" {
+		t.Fatalf("dnsNames mismatch (-want +got):\n%s", diff)
+	}
 	uris, _, _ := unstructured.NestedSlice(certificate.Object, "spec", "uris")
 	if diff := cmp.Diff([]any{"spiffe://example.test/cp/multigres-operator"}, uris); diff != "" {
 		t.Fatalf("uris mismatch (-want +got):\n%s", diff)

@@ -58,3 +58,12 @@ func TestManagedProbeTLSSecretUsesServingSecretWithoutAuth(t *testing.T) {
 		t.Fatalf("secret = %v, err = %v", got, err)
 	}
 }
+
+func TestAuthManagedWithOnlyPreparedBootstrap(t *testing.T) {
+	ts := &multigresv1alpha1.TopoServer{
+		Status: multigresv1alpha1.TopoServerStatus{AuthBootstrapClusterID: "7b"},
+	}
+	if !AuthManaged(ts) {
+		t.Fatal("expected a prepared bootstrap to remain managed")
+	}
+}

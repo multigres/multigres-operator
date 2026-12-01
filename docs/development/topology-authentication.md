@@ -25,14 +25,18 @@ a certificate with CN `multigres-operator` gets the etcd `root` role.
 The operator does not restrict who can request a certificate. Configure the
 `topoTLS.issuerName` ClusterIssuer, or a CertificateRequest approver, so that
 only the operator can request topology identities, including
-`multigres-operator`. Restrict access to the CA key and to issued private keys.
+`multigres-operator`. Reserve the DNS SAN
+`multigres-operator.topology-bootstrap.invalid` and any wildcard matching it for
+the operator's administrator certificate. Restrict access to the CA key and to
+issued private keys.
 Kubernetes RBAC is part of the same boundary. The
 controller trusts ownership, labels, project-ref annotations, templates, and
 topology references to decide which cluster owns which roots.
 
 With topology TLS enabled, managed etcd sets `ETCD_CLIENT_CERT_AUTH=true` and
 `ETCD_PEER_CLIENT_CERT_AUTH=true`, using the serving Secret's CA bundle for
-both listeners. Once etcd auth is enabled, a client certificate CN must also
+both listeners. A server with managed authorization restricts peer connections
+to its serving certificate's CN. Once etcd auth is enabled, a client certificate CN must also
 name an authorized etcd user. The controller creates passwordless users
 (`NoPassword=true`) because clients authenticate through mTLS.
 
@@ -78,7 +82,7 @@ Certificate is not owned by a `TopoServer`. See
 | `<cluster>-topo-client-tls` | Canonical cluster-root CN | All topology clients in the cluster |
 | `<toposerver>-topo-server-tls` | Service DNS identity with client and server usages | etcd serving and peer connections |
 | `<cluster>-topo-client-tls` URI SAN | `spiffe://<trust-domain>/project/<ref>` with a project ref, `spiffe://<trust-domain>/encoded-project/<hex>` for a ref that is not a valid path segment, `spiffe://<trust-domain>/cluster/<namespace>/<name>` without a ref | Matched by an issuer gate. Nothing in the operator reads it |
-| `multigres-operator-topo-admin-<hash>` | CN `multigres-operator`, URI SAN `spiffe://<trust-domain>/cp/multigres-operator`, client usage | Operator etcd administration and maintenance |
+| `multigres-operator-topo-admin-<hash>` | CN `multigres-operator`, URI SAN `spiffe://<trust-domain>/cp/multigres-operator`, DNS SAN `multigres-operator.topology-bootstrap.invalid`, client usage | Operator etcd administration, activation, and maintenance |
 
 The `multigres-operator` identity is the infrastructure administrator with the
 etcd `root` role. Its Secret is never mounted into a Multigres workload.
@@ -308,22 +312,30 @@ the cluster until its root is moved under `/multigres/<ref>`.
 
 For an existing TLS-enabled cluster, first upgrade the operator. Then establish
 the issuer policy, including any approver-policy rule that allows
-`CN=multigres-operator` from the operator's namespace. Verify that the
-operator-issued cluster certificate is Ready and mounted by every topology
-client. There is no legacy identity compatibility mode, so all topology clients
+the administrator CN and bootstrap DNS SAN from the operator's namespace.
+Verify that the operator-issued cluster certificate is Ready and mounted by
+every topology client. All topology clients
 must already use the cluster credential before auth is requested. Existing
 plaintext clusters cannot enable topology TLS in place because `spec.topoTLS`
 is immutable. They need a separate migration to a TLS-enabled topology server.
 
-Then set `spec.globalTopoServer.auth.enabled: true` on the `MultigresCluster`
-and watch the TopoServer's `AuthorizationReady` condition. Requesting auth is
-what makes the controller create the shared administrator Certificate in the
-operator's namespace, so it does not exist before this step. Before it
-activates auth, the controller waits for the serving and administrator Secrets
-to contain all three TLS keys and reports `PendingCredentials` meanwhile. It
-does not wait for the cluster Secret or for workloads to mount it. Activation
-is done when `status.authEnabled` is true and `AuthorizationReady` is `True`
-with reason `Reconciled`.
+Check any explicit etcd image in the cluster or template before enabling auth.
+The default is etcd `3.6.17`. Managed authorization requires stable etcd
+`3.5.33` or later in the 3.5 series, `3.6.14` or later in the 3.6 series, or
+`3.7.1` or later in the 3.7 series. For subsequent overrides, use a patched
+image pinned by digest. The controller checks the version reported by each running
+member before enabling authorization.
+
+During a maintenance window, set `spec.globalTopoServer.auth.enabled: true` on
+the `MultigresCluster` and watch the TopoServer's `AuthorizationReady`
+condition. The controller creates the shared administrator Certificate in the
+operator's namespace and rolls every etcd pod to a listener that accepts only
+the administrator certificate's bootstrap DNS SAN. This closes existing
+watches and interrupts tenant access. The controller waits for the required
+Secrets and the completed rollout before changing etcd auth. After activation
+is recorded in Kubernetes status, a second rollout restores the normal
+client listener. `AuthorizationReady=True` reports reconciled grants. Wait
+for the StatefulSet rollout to finish before checking workload access.
 
 The controller resolves every grant before it changes etcd. That covers all
 referencing clusters, their existing Cells, and Cells their specs have yet to
@@ -336,15 +348,18 @@ resolves through the cluster's `templateDefaults.cellTemplate`, as it does when
 the cluster controller creates it. One unresolvable Cell, one
 referencing cluster with custom credentials, or one refused cluster fails the
 whole pass. The
-controller writes the previously tracked and currently desired identities to
-`status.authIdentities`, configures users and roles with the administrator
-certificate, and calls `AuthEnable` only after every grant succeeds. First
+controller records the tracked and desired identities in `status.authIdentities`.
+It refuses unexpected etcd users and recreates known users without passwords
+while the listener is restricted. It records the prepared etcd cluster ID in
+`status.authBootstrapClusterID` before calling `AuthEnable`, so a retry can
+confirm activation even if the final status write fails. A server with auth
+already enabled and no recorded activation stays restricted. First
 activation of a server owned by a cluster or Cell also fails if no cluster
 identities resolve.
 
 If etcd reports authorization disabled after a restore or manual change, the
-same activation checks apply even when `status.authEnabled` remains true. A
-refused cluster blocks reactivation and leaves etcd authorization disabled.
+controller clears `status.authEnabled` and reapplies the restricted listener.
+The same activation checks apply. A refused cluster blocks reactivation.
 Check `AuthorizationReady` for the current refusal and correct it before the
 controller can re-enable authorization.
 
@@ -379,13 +394,15 @@ and etcd persists auth in its data.
 Turning auth off requires etcd administration outside this controller.
 
 `status.authEnabled` becomes true after successful activation and stays true
-through later errors. The TopoServer is not `Ready` until the first activation
+through later errors unless etcd reports that authorization is disabled. The
+TopoServer is not `Ready` until the first activation
 succeeds. After that, a credential, discovery, or grant failure does not change
 `Ready`, which follows the etcd workload. Nor does it hold back etcd
 maintenance: on a `Healthy` server the controller runs maintenance first and
 then returns the authorization error. The `AuthorizationReady` condition
 reports the current pass
-with reason `Reconciled`, `PendingCredentials`, `ReconcileFailed`,
+with reason `Reconciled`, `PendingCredentials`, `BootstrapPending`,
+`UnsupportedEtcdVersion`, `ReconcileFailed`,
 `IdentitiesFailed`, `ProjectRefRequired`, `ClusterConfigInvalid`, or
 `ManagementDisabled`.
 

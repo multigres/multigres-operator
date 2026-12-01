@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -46,6 +47,7 @@ func authGrantReconciler(t *testing.T, objects ...client.Object) *TopoServerReco
 	scheme := runtime.NewScheme()
 	require.NoError(t, api.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&api.TopoServer{}).
 		WithIndex(&api.Cell{}, topologyServerCellIndex, cellTopologyServerKeys).
@@ -256,22 +258,11 @@ func TestTopologyAuthRejectsUnmanagedClientIdentities(t *testing.T) {
 					})
 				}
 			}
-			r := authGrantReconciler(t, objects...)
-			r.MaintenanceClientFactory = func(context.Context, *api.TopoServer) (EtcdMaintenanceClient, error) {
-				t.Fatal(
-					"must not contact etcd when a referencing cluster lacks a managed project credential",
-				)
-				return nil, nil
+			r, ts, _, auth := authReconcileFixture(t)
+			for _, object := range objects {
+				require.NoError(t, r.Create(t.Context(), object))
 			}
-			ts := &api.TopoServer{
-				ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "stores"},
-				Spec: api.TopoServerSpec{
-					Auth: &api.TopoServerAuthSpec{Enabled: true},
-					Etcd: &api.EtcdSpec{},
-					TLS:  &api.TopoTLSConfig{Enabled: ptr.To(true)},
-				},
-			}
-			ready, err := r.reconcileTopologyAuth(context.Background(), ts)
+			ready, err := r.reconcileTopologyAuth(t.Context(), ts)
 			require.ErrorContains(
 				t,
 				err,
@@ -279,6 +270,7 @@ func TestTopologyAuthRejectsUnmanagedClientIdentities(t *testing.T) {
 			)
 			require.False(t, ready)
 			require.False(t, ts.Status.AuthEnabled)
+			require.Empty(t, auth.mutations)
 		})
 	}
 }
@@ -727,12 +719,7 @@ func TestActivationRequiresUncachedDiscovery(t *testing.T) {
 				r.APIReader = nil
 			} else {
 				hidden := authGrantCluster("", "hidden")
-				scheme := runtime.NewScheme()
-				require.NoError(t, api.AddToScheme(scheme))
-				r.APIReader = fake.NewClientBuilder().
-					WithScheme(scheme).
-					WithObjects(known, hidden).
-					Build()
+				r.APIReader = authConfirmationReader(t, r, known, hidden)
 				wantError = "projects/hidden"
 			}
 			ready, err := r.reconcileTopologyAuth(t.Context(), ts)
@@ -772,7 +759,7 @@ func TestReactivationRequiresUncachedDiscovery(t *testing.T) {
 			require.ErrorContains(t, err, "projects/hidden")
 			require.False(t, ready)
 			require.False(t, auth.enabled)
-			require.True(t, ts.Status.AuthEnabled)
+			require.False(t, ts.Status.AuthEnabled)
 			require.Empty(t, auth.mutations)
 
 			hidden = authGrantCluster("hidden", "hidden")

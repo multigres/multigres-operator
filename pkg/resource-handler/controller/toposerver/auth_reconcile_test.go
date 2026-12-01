@@ -44,14 +44,18 @@ func authReconcileFixture(
 	t.Helper()
 	cluster := authGrantCluster("project", "cluster")
 	ts := &api.TopoServer{
-		ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "stores"},
+		ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "stores", UID: "auth-toposerver"},
 		Spec: api.TopoServerSpec{
 			Auth: &api.TopoServerAuthSpec{Enabled: true},
-			Etcd: &api.EtcdSpec{},
+			Etcd: &api.EtcdSpec{Replicas: ptr.To(int32(1))},
 			TLS:  &api.TopoTLSConfig{Enabled: ptr.To(true)},
 		},
 	}
-	objects := []client.Object{cluster, ts}
+	sts, pods := authRolloutFixture(t, ts)
+	objects := []client.Object{cluster, ts, sts}
+	for i := range pods {
+		objects = append(objects, &pods[i])
+	}
 	for _, key := range []client.ObjectKey{
 		{Namespace: ts.Namespace, Name: api.TopoServerCertSecretName(ts.Name)},
 		topology.AdminSecretKey(authFixtureOperatorNamespace, ts),
@@ -69,15 +73,12 @@ func authReconcileFixture(
 	r.OperatorNamespace = authFixtureOperatorNamespace
 	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), ts))
 	auth := newFakeEtcdAuth()
-	r.MaintenanceClientFactory = func(context.Context, *api.TopoServer) (EtcdMaintenanceClient, error) {
-		stored := &api.TopoServer{}
-		require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), stored))
-		require.NotEmpty(
-			t,
-			stored.Status.AuthIdentities,
-			"status.authIdentities must be saved before contacting etcd",
-		)
-		return &authGrantMaintenance{fakeEtcdAuth: auth}, nil
+	auth.clusterID = 123
+	r.MaintenanceClientFactory = func(_ context.Context, server *api.TopoServer) (EtcdMaintenanceClient, error) {
+		return &authGrantMaintenance{
+			EtcdMaintenanceClient: newAuthVersionClient(server, auth.clusterID),
+			fakeEtcdAuth:          auth,
+		}, nil
 	}
 	return r, ts, cluster, auth
 }
@@ -92,6 +93,16 @@ func authConfirmationReader(
 	require.NoError(t, r.List(t.Context(), &secrets))
 	for i := range secrets.Items {
 		objects = append(objects, &secrets.Items[i])
+	}
+	var sets appsv1.StatefulSetList
+	require.NoError(t, r.List(t.Context(), &sets))
+	for i := range sets.Items {
+		objects = append(objects, &sets.Items[i])
+	}
+	var pods corev1.PodList
+	require.NoError(t, r.List(t.Context(), &pods))
+	for i := range pods.Items {
+		objects = append(objects, &pods.Items[i])
 	}
 	return authGrantReconciler(t, objects...).Client
 }
@@ -118,7 +129,6 @@ func TestReconcileTopologyAuthWaitsForPreconditions(t *testing.T) {
 	}
 	tests := map[string]struct {
 		spec       api.TopoServerSpec
-		owned      bool
 		objects    []client.Object
 		wantReady  bool
 		wantErr    string
@@ -133,12 +143,6 @@ func TestReconcileTopologyAuthWaitsForPreconditions(t *testing.T) {
 			wantErr:    "requires managed etcd with TLS",
 			wantReason: "ReconcileFailed",
 		},
-		"no project identities on an owned server": {
-			spec:       managed,
-			owned:      true,
-			wantErr:    "no project identities",
-			wantReason: "ReconcileFailed",
-		},
 		"credential secrets missing": {
 			spec:       managed,
 			objects:    []client.Object{authGrantCluster("one", "one")},
@@ -149,18 +153,12 @@ func TestReconcileTopologyAuthWaitsForPreconditions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := authGrantReconciler(t, tt.objects...)
 			r.MaintenanceClientFactory = func(context.Context, *api.TopoServer) (EtcdMaintenanceClient, error) {
-				t.Fatal("must not contact etcd before grants and credentials are complete")
+				t.Fatal("must not contact etcd before credentials are complete")
 				return nil, nil
 			}
 			ts := &api.TopoServer{
 				ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "stores"},
 				Spec:       tt.spec,
-			}
-			if tt.owned {
-				ts.OwnerReferences = controllerRef(
-					"MultigresCluster",
-					authGrantCluster("one", "one"),
-				)
 			}
 			ready, err := r.reconcileTopologyAuth(t.Context(), ts)
 			if tt.wantErr == "" {
@@ -230,7 +228,24 @@ func TestTopologyAuthPrunesIdentitiesRecordedBeforeFailedGrant(t *testing.T) {
 	ctx := context.Background()
 	r, ts, cluster, auth := authReconcileFixture(t)
 	auth.failGrant = true
+	originalClient := r.Client
+	r.Client = testutil.NewFakeClientWithFailures(originalClient, &testutil.FailureConfig{
+		OnStatusPatch: func(obj client.Object) error {
+			require.Empty(
+				t,
+				auth.mutations,
+				"managed identities must be recorded before etcd mutations",
+			)
+			require.Equal(
+				t,
+				[]string{"/multigres/project"},
+				obj.(*api.TopoServer).Status.AuthIdentities,
+			)
+			return nil
+		},
+	})
 	ready, err := r.reconcileTopologyAuth(ctx, ts)
+	r.Client = originalClient
 	require.ErrorContains(t, err, "grant failed")
 	require.False(t, ready)
 	require.False(t, auth.enabled)
@@ -335,9 +350,9 @@ func TestTopologyAuthRemovalConfirmationFailsBeforeMutation(t *testing.T) {
 			ready, err = r.reconcileTopologyAuth(t.Context(), ts)
 			require.ErrorContains(t, err, "topology identity removal")
 			require.False(t, ready)
-			require.Zero(t, secretReads)
+			require.Equal(t, 2, secretReads)
 			require.Zero(t, journalPatches)
-			require.Zero(t, maintenanceClients)
+			require.Equal(t, 1, maintenanceClients)
 			require.Empty(t, auth.mutations)
 			require.Equal(t, previous, ts.Status.AuthIdentities)
 			require.True(t, ts.Status.AuthEnabled)
@@ -455,6 +470,7 @@ func TestTopologyAuthContinuesFromTrackedIdentitiesAlone(t *testing.T) {
 	_, err := r.reconcileTopologyAuth(t.Context(), ts)
 	require.NoError(t, err)
 	ts.Status.AuthEnabled = false
+	auth.enabled = false
 	ts.Spec.Auth = nil
 	require.True(t, topology.AuthManaged(ts))
 	auth.users = map[string][]string{}
@@ -519,7 +535,9 @@ func TestUpdateStatusPreservesAuthorizationReadiness(t *testing.T) {
 			ready := meta.FindStatusCondition(patched.Status.Conditions, "Ready")
 			require.NotNil(t, ready)
 			require.Equal(t, active, ready.Status == metav1.ConditionTrue)
-			require.Equal(t, active, patched.Status.AuthEnabled)
+			stored := &api.TopoServer{}
+			require.NoError(t, r.Get(t.Context(), client.ObjectKeyFromObject(ts), stored))
+			require.Equal(t, active, stored.Status.AuthEnabled)
 		})
 	}
 }
@@ -540,11 +558,10 @@ func TestReconcileRequeuesAuthorizationAfterAuthSpecRemoved(t *testing.T) {
 	r.Recorder = record.NewFakeRecorder(100)
 	sts, err := BuildStatefulSet(ts, r.Scheme)
 	require.NoError(t, err)
-	require.NoError(t, r.Create(t.Context(), sts))
-	sts.Status = appsv1.StatefulSetStatus{
-		Replicas: 1, ReadyReplicas: 1, ObservedGeneration: sts.Generation,
-	}
-	require.NoError(t, r.Status().Update(t.Context(), sts))
+	liveSTS := &appsv1.StatefulSet{}
+	require.NoError(t, r.Get(t.Context(), client.ObjectKeyFromObject(sts), liveSTS))
+	liveSTS.Spec = sts.Spec
+	require.NoError(t, r.Update(t.Context(), liveSTS))
 	result, err := r.Reconcile(t.Context(), ctrl.Request{
 		NamespacedName: client.ObjectKeyFromObject(ts),
 	})
@@ -670,13 +687,19 @@ func TestReconcileRunsMaintenanceDespiteAuthorizationRefusal(t *testing.T) {
 	r.Recorder = record.NewFakeRecorder(100)
 	sts, err := BuildStatefulSet(ts, r.Scheme)
 	require.NoError(t, err)
-	sts.UID = "sts-uid"
-	require.NoError(t, r.Create(ctx, sts))
+	liveSTS := &appsv1.StatefulSet{}
+	require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(sts), liveSTS))
+	liveSTS.Spec = sts.Spec
+	sts = liveSTS
+	require.NoError(t, r.Update(ctx, sts))
 	sts.Status = appsv1.StatefulSetStatus{
 		Replicas: 3, ReadyReplicas: 3, UpdatedReplicas: 3, ObservedGeneration: sts.Generation,
 		CurrentRevision: "rev1", UpdateRevision: "rev1",
 	}
 	require.NoError(t, r.Status().Update(ctx, sts))
+	require.NoError(t, r.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: ts.Name + "-0", Namespace: ts.Namespace,
+	}}))
 	for i := range 3 {
 		require.NoError(t, r.Create(ctx, &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{

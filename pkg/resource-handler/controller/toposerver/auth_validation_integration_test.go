@@ -7,16 +7,58 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/ownership"
 	"github.com/multigres/multigres-operator/pkg/testutil"
 )
+
+func TestPersistedActivationReopensEtcdClientListener(t *testing.T) {
+	ctx := t.Context()
+	scheme := certScheme()
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	cfg := testutil.SetUpEnvtest(
+		t,
+		testutil.WithCRDPaths(filepath.Join("../../../..", "config", "crd", "bases")),
+	)
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	require.NoError(t, err)
+	ts := authManagedTopoServer("auth-cutover", "default", "topology-ca")
+	ts.UID = ""
+	require.NoError(t, c.Create(ctx, ts))
+	r := &TopoServerReconciler{
+		Client: ownership.SkipNoopApplies(c), APIReader: c, Scheme: scheme,
+		Recorder: record.NewFakeRecorder(20),
+	}
+	key := client.ObjectKeyFromObject(ts)
+	sts := &appsv1.StatefulSet{}
+	require.NoError(t, r.reconcileStatefulSet(ctx, ts))
+	require.NoError(t, c.Get(ctx, key, sts))
+	require.True(t, hasBootstrapListener(&sts.Spec.Template.Spec, servingCommonName(ts)))
+
+	require.NoError(t, r.saveAuthActivation(ctx, ts, false, "7b"))
+	require.NoError(t, r.updateStatus(ctx, ts))
+	require.NoError(t, c.Get(ctx, key, ts))
+	require.False(t, ts.Status.AuthEnabled)
+	require.Equal(t, "7b", ts.Status.AuthBootstrapClusterID)
+
+	require.NoError(t, r.saveAuthActivation(ctx, ts, true, ""))
+	require.NoError(t, r.updateStatus(ctx, ts))
+	require.NoError(t, c.Get(ctx, key, ts))
+	require.True(t, ts.Status.AuthEnabled)
+	require.Empty(t, ts.Status.AuthBootstrapClusterID)
+	require.NoError(t, r.reconcileStatefulSet(ctx, ts))
+	require.NoError(t, c.Get(ctx, key, sts))
+	require.False(t, hasBootstrapListener(&sts.Spec.Template.Spec, servingCommonName(ts)))
+}
 
 func TestTopologyAuthCannotBeDisabledAfterRequested(t *testing.T) {
 	scheme := certScheme()

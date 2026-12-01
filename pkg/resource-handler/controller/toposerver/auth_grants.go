@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -750,10 +749,6 @@ func (r *TopoServerReconciler) reconcileTopologyAuth(
 	if ts.Spec.Etcd == nil || !ts.Spec.TLS.IsEnabled() {
 		return false, fmt.Errorf("topology authorization requires managed etcd with TLS")
 	}
-	plan, err := r.planTopologyAuth(ctx, ts, ts.Status.AuthEnabled)
-	if err != nil {
-		return false, err
-	}
 	for _, key := range []client.ObjectKey{
 		{Namespace: ts.Namespace, Name: api.TopoServerCertSecretName(ts.Name)},
 		topology.AdminSecretKey(r.OperatorNamespace, ts),
@@ -773,27 +768,64 @@ func (r *TopoServerReconciler) reconcileTopologyAuth(
 	}
 	passCtx, cancel := context.WithTimeout(ctx, authPassTimeout)
 	defer cancel()
-	var auth etcdAuthClient
-	var status *clientv3.AuthStatusResponse
-	if ts.Status.AuthEnabled {
-		var closeClient func()
-		auth, closeClient, err = r.openEtcdAuth(passCtx, ts)
-		if err != nil {
+	maintenance, err := r.maintenanceClient(passCtx, ts)
+	if err != nil {
+		return false, err
+	}
+	defer maintenance.Close()
+	auth, ok := maintenance.(etcdAuthClient)
+	if !ok {
+		return false, fmt.Errorf("etcd client does not support authorization")
+	}
+	statusCtx, cancelStatus := context.WithTimeout(passCtx, authIdentityTimeout)
+	status, err := readEtcdAuthStatus(statusCtx, auth)
+	cancelStatus()
+	if err != nil {
+		return false, err
+	}
+	clusterID := etcdAuthClusterID(status)
+	if status.Enabled {
+		prepared := clusterID != "" && ts.Status.AuthBootstrapClusterID == clusterID
+		if !ts.Status.AuthEnabled && !prepared {
+			return false, fmt.Errorf(
+				"etcd authorization is already enabled without a recorded bootstrap",
+			)
+		}
+		if err := r.saveAuthActivation(passCtx, ts, true, ""); err != nil {
 			return false, err
 		}
-		defer closeClient()
-		statusCtx, cancelStatus := context.WithTimeout(passCtx, authIdentityTimeout)
-		status, err = readEtcdAuthStatus(statusCtx, auth)
-		cancelStatus()
-		if err != nil {
-			return false, err
-		}
-		if !status.Enabled {
-			r.authVerified.evict(client.ObjectKeyFromObject(ts))
-			plan, err = r.planTopologyAuth(passCtx, ts, false)
-			if err != nil {
+	} else {
+		if ts.Status.AuthEnabled {
+			if err := r.saveAuthActivation(passCtx, ts, false, ""); err != nil {
 				return false, err
 			}
+		}
+		r.authVerified.evict(client.ObjectKeyFromObject(ts))
+	}
+	plan, err := r.planTopologyAuth(passCtx, ts, status.Enabled)
+	if err != nil {
+		return false, err
+	}
+	if !status.Enabled {
+		fenced, err := r.authBootstrapReady(passCtx, ts)
+		if err != nil {
+			return false, err
+		}
+		if !fenced {
+			condition.Reason = "BootstrapPending"
+			condition.Message = "Waiting for every etcd member to restrict client TLS to the operator"
+			return false, nil
+		}
+		if clusterID == "" {
+			return false, fmt.Errorf("etcd auth status returned no cluster ID")
+		}
+		if err := checkEtcdAuthVersion(
+			passCtx,
+			ts,
+			maintenance,
+			status.Header.ClusterId,
+		); err != nil {
+			return false, err
 		}
 	}
 	if err := r.reconcileEtcdIdentities(
@@ -809,7 +841,9 @@ func (r *TopoServerReconciler) reconcileTopologyAuth(
 	if plan.refusal != nil {
 		return false, plan.refusal
 	}
-	ts.Status.AuthEnabled = true
+	if err := r.saveAuthActivation(passCtx, ts, true, ""); err != nil {
+		return false, err
+	}
 	condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, "Reconciled", "Topology authorization grants are reconciled"
 	if len(plan.desired) == 0 {
 		condition.Message = "Topology authorization is enabled and no cluster references this server yet"
@@ -870,6 +904,8 @@ func authFailureReason(err error) string {
 	var failures *identityFailuresError
 	var refused *refusedClustersError
 	switch {
+	case errors.Is(err, errUnsupportedEtcdAuthVersion):
+		return "UnsupportedEtcdVersion"
 	case errors.As(err, &failures):
 		return "IdentitiesFailed"
 	case errors.As(err, &refused) && refused.invalidConfig():

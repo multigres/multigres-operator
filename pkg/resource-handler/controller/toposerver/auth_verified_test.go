@@ -209,13 +209,17 @@ func TestVerifiedPassClearsOnEtcdIdentityChange(t *testing.T) {
 			h.pass(c, grants)
 			c.roles[grants[0].Name] = nil
 			reset(c)
+			wantUserGets := fixedUserGets + len(grants)
+			if !c.enabled {
+				wantUserGets *= 2
+			}
 			c.resetCounts()
 
 			h.pass(c, grants)
 
 			require.Len(t, c.roles[grants[0].Name], 1, "everything is verified again")
 			require.Equal(t, fixedRoleGets+2*len(grants), c.roleGets)
-			require.Equal(t, fixedUserGets+len(grants), c.userGets)
+			require.Equal(t, wantUserGets, c.userGets)
 		})
 	}
 }
