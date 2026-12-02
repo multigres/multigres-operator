@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -228,7 +229,9 @@ func (c *PostgresProxyConfig) TLSOffloadEnabled() bool {
 // Args returns the multigateway flags for c, or nil when c sets nothing. Each
 // flag is emitted only when set: gateway images older than multigres 3a88c5e6
 // reject both flags at startup, so emitting an explicit default would
-// crash-loop every cluster pinned to such an image.
+// crash-loop every cluster pinned to such an image. TrustedCIDRs is a set, so
+// the CIDRs are sorted: reordering the list must not roll the gateway or
+// replace the Lite pod.
 func (c *PostgresProxyConfig) Args() []string {
 	if c == nil {
 		return nil
@@ -238,7 +241,8 @@ func (c *PostgresProxyConfig) Args() []string {
 		args = append(args, "--pg-tls-offload")
 	}
 	if len(c.TrustedCIDRs) > 0 {
-		args = append(args, "--pg-trusted-proxy-cidrs="+strings.Join(c.TrustedCIDRs, ","))
+		cidrs := slices.Sorted(slices.Values(c.TrustedCIDRs))
+		args = append(args, "--pg-trusted-proxy-cidrs="+strings.Join(cidrs, ","))
 	}
 	return args
 }

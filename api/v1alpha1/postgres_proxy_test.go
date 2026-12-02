@@ -55,6 +55,12 @@ func TestPostgresProxyConfigArgs(t *testing.T) {
 				"--pg-trusted-proxy-cidrs=10.0.0.10/32,fd00::10/128",
 			},
 		},
+		"CIDRs out of order are sorted": {
+			cfg: &PostgresProxyConfig{
+				TrustedCIDRs: []string{"fd00::10/128", "192.168.0.0/16", "10.0.0.10/32"},
+			},
+			want: []string{"--pg-trusted-proxy-cidrs=10.0.0.10/32,192.168.0.0/16,fd00::10/128"},
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -68,5 +74,20 @@ func TestPostgresProxyConfigArgs(t *testing.T) {
 				t.Errorf("TLSOffloadEnabled() = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// trustedCIDRs is a set, so a reordered list must render the same flag.
+// Otherwise a reorder-only apply rolls the gateway Deployment and replaces
+// the Lite pod.
+func TestPostgresProxyConfigArgsIgnoresCIDROrder(t *testing.T) {
+	stored := []string{"fd00::/8", "10.0.0.0/8"}
+	a := &PostgresProxyConfig{TrustedCIDRs: stored}
+	b := &PostgresProxyConfig{TrustedCIDRs: []string{"10.0.0.0/8", "fd00::/8"}}
+	if got, want := a.Args(), b.Args(); !slices.Equal(got, want) {
+		t.Errorf("reordered CIDRs render %q, want %q", got, want)
+	}
+	if !slices.Equal(stored, []string{"fd00::/8", "10.0.0.0/8"}) {
+		t.Errorf("Args() reordered the spec's CIDRs in place: %q", stored)
 	}
 }

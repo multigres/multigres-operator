@@ -12376,6 +12376,12 @@ spec:
                   forwarded by a proxy that sends PROXY protocol v2 headers. It applies
                   to the multigateway Deployments in distributed mode and to the
                   minigres pod in Lite mode. Changing it restarts those pods.
+
+                  The runtime must include multigres commit 3a88c5e6 or later: the
+                  multigateway image in distributed mode, the multipooler image in Lite
+                  mode. Older binaries exit on the unknown flags, so upgrade that image
+                  before setting tlsOffload or trustedCIDRs. This includes clusters that
+                  hold an older image set under the lazy image update policy.
                 properties:
                   tlsOffload:
                     description: |-
