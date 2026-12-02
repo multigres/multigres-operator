@@ -208,6 +208,11 @@ type CellSpec struct {
 	// Inherited from MultigresCluster.Spec.CertCommonName.
 	// +optional
 	CertCommonName string `json:"certCommonName,omitempty"`
+
+	// PostgresProxy configures PROXY protocol v2 handling on multigateway's
+	// PostgreSQL listeners. Inherited from MultigresCluster.Spec.PostgresProxy.
+	// +optional
+	PostgresProxy *PostgresProxyConfig `json:"postgresProxy,omitempty"`
 }
 
 // CellImages defines the images required for a Cell.

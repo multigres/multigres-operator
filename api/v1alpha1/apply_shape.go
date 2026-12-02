@@ -61,6 +61,7 @@ func (s *TableGroupSpec) ForApply() TableGroupSpec {
 	out.PVCDeletionPolicy = emptyToNil(out.PVCDeletionPolicy)
 	out.Backup = out.Backup.shapeForApply()
 	out.InternalTLS = emptyToNil(out.InternalTLS)
+	out.PostgresProxy = emptyToNil(out.PostgresProxy)
 	out.Observability = emptyToNil(out.Observability)
 	out.TopologyPruning = emptyToNil(out.TopologyPruning)
 	return out
@@ -75,6 +76,7 @@ func (s *ShardSpec) ForApply() ShardSpec {
 	out.PVCDeletionPolicy = emptyToNil(out.PVCDeletionPolicy)
 	out.Backup = out.Backup.shapeForApply()
 	out.InternalTLS = emptyToNil(out.InternalTLS)
+	out.PostgresProxy = emptyToNil(out.PostgresProxy)
 	out.Observability = emptyToNil(out.Observability)
 	out.TopologyPruning = emptyToNil(out.TopologyPruning)
 	return out
@@ -99,6 +101,7 @@ func (s *CellSpec) ForApply() CellSpec {
 	out.TopoServer = emptyToNil(out.TopoServer)
 	out.Observability = emptyToNil(out.Observability)
 	out.InternalTLS = emptyToNil(out.InternalTLS)
+	out.PostgresProxy = emptyToNil(out.PostgresProxy)
 	return out
 }
 

@@ -1589,6 +1589,28 @@ func TestResolver_ValidateClusterLogic(t *testing.T) {
 			},
 			wantErr: "invalid IP address",
 		},
+		"Postgres Proxy Invalid CIDR Rejected": {
+			cluster: &multigresv1alpha1.MultigresCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "proxy-bad-cidr", Namespace: "default"},
+				Spec: multigresv1alpha1.MultigresClusterSpec{
+					Cells: []multigresv1alpha1.CellConfig{
+						{Name: "zone-1", CellTemplate: "prod-cell"},
+					},
+					PostgresProxy: &multigresv1alpha1.PostgresProxyConfig{
+						TrustedCIDRs: []string{"10.0.0.0/8", "10.0.0.1"},
+					},
+					Databases: []multigresv1alpha1.DatabaseConfig{{
+						TableGroups: []multigresv1alpha1.TableGroupConfig{{
+							Shards: []multigresv1alpha1.ShardConfig{{
+								Name:          "s0",
+								ShardTemplate: "prod-shard",
+							}},
+						}},
+					}},
+				},
+			},
+			wantErr: `postgresProxy.trustedCIDRs contains invalid CIDR: "10.0.0.1"`,
+		},
 		"External Admin Web Enabled Without ExternalIPs Warning": {
 			cluster: &multigresv1alpha1.MultigresCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "aw-no-ips", Namespace: "default"},

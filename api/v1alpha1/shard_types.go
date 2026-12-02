@@ -185,6 +185,12 @@ type ShardSpec struct {
 	// +optional
 	CertCommonName string `json:"certCommonName,omitempty"`
 
+	// PostgresProxy configures PROXY protocol v2 handling on the Lite
+	// gateway's PostgreSQL listener. It is unused in distributed mode.
+	// Inherited from MultigresCluster.Spec.PostgresProxy.
+	// +optional
+	PostgresProxy *PostgresProxyConfig `json:"postgresProxy,omitempty"`
+
 	// InternalTLS is the resolved internal component mTLS configuration.
 	// Inherited from MultigresCluster.Spec.InternalTLS by the resolver.
 	// +optional

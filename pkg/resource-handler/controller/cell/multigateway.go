@@ -271,6 +271,11 @@ func BuildMultigatewayDeployment(
 		container.Args = append(container.Args, "--enable-cluster-views=true")
 	}
 
+	if proxyArgs := cell.Spec.PostgresProxy.Args(); len(proxyArgs) > 0 {
+		container := &deployment.Spec.Template.Spec.Containers[0]
+		container.Args = append(container.Args, proxyArgs...)
+	}
+
 	if otelVol, otelMount := multigresv1alpha1.BuildOTELSamplingVolume(
 		cell.Spec.Observability,
 	); otelVol != nil {

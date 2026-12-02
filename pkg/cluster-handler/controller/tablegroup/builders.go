@@ -77,6 +77,7 @@ func BuildShard(
 				tg.Spec.PVCDeletionPolicy,
 			),
 			CertCommonName:            tg.Spec.CertCommonName,
+			PostgresProxy:             tg.Spec.PostgresProxy,
 			InternalTLS:               tg.Spec.InternalTLS,
 			Observability:             tg.Spec.Observability,
 			LogLevels:                 tg.Spec.LogLevels,

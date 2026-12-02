@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -300,6 +301,21 @@ func (r *Resolver) ValidateClusterLogic(
 			if net.ParseIP(string(ip)) == nil {
 				return nil, fmt.Errorf(
 					"externalAdminWeb.externalIPs contains invalid IP address: %q", ip,
+				)
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------
+	// 0d2. PostgreSQL Proxy Validation
+	// ------------------------------------------------------------------
+	// Multigateway parses each entry with netip.ParsePrefix and refuses to
+	// start on one it cannot parse, so reject it here instead.
+	if pp := cluster.Spec.PostgresProxy; pp != nil {
+		for _, cidr := range pp.TrustedCIDRs {
+			if _, err := netip.ParsePrefix(cidr); err != nil {
+				return nil, fmt.Errorf(
+					"postgresProxy.trustedCIDRs contains invalid CIDR: %q", cidr,
 				)
 			}
 		}

@@ -5,6 +5,7 @@ package webhook_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -241,6 +242,63 @@ func TestCEL_MultigresCluster(t *testing.T) {
 				if !strings.Contains(err.Error(), tc.expectError) {
 					t.Errorf("Expected error message to contain %q, got %q", tc.expectError, err.Error())
 				}
+			}
+		})
+	}
+}
+
+func TestCEL_PostgresProxyTLSOffload(t *testing.T) {
+	t.Parallel()
+
+	const rule = "postgresProxy.tlsOffload requires certCommonName"
+	tests := []struct {
+		name       string
+		commonName string
+		proxy      *multigresv1alpha1.PostgresProxyConfig
+		wantReject bool
+	}{
+		{
+			name:       "offload without certCommonName",
+			proxy:      &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(true)},
+			wantReject: true,
+		},
+		{
+			name:       "offload with certCommonName",
+			commonName: "db.example.com",
+			proxy:      &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(true)},
+		},
+		{
+			name:  "trusted CIDRs without certCommonName",
+			proxy: &multigresv1alpha1.PostgresProxyConfig{TrustedCIDRs: []string{"10.0.0.0/8"}},
+		},
+		{
+			name:  "offload off without certCommonName",
+			proxy: &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(false)},
+		},
+	}
+
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &multigresv1alpha1.MultigresCluster{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      fmt.Sprintf("cel-postgres-proxy-%d", i),
+					Namespace: testNamespace,
+				},
+				Spec: multigresv1alpha1.MultigresClusterSpec{
+					CertCommonName: tc.commonName,
+					PostgresProxy:  tc.proxy,
+				},
+			}
+			setTestPostgresPasswordSecretRef(cluster)
+			err := k8sClient.Create(ctx, cluster)
+			if err == nil {
+				t.Cleanup(func() { _ = k8sClient.Delete(ctx, cluster) })
+			}
+			// Other rules and the webhook may reject this minimal cluster,
+			// so assert only on this rule's message.
+			rejected := err != nil && strings.Contains(err.Error(), rule)
+			if rejected != tc.wantReject {
+				t.Fatalf("rejected by %q = %v, want %v (err: %v)", rule, rejected, tc.wantReject, err)
 			}
 		})
 	}

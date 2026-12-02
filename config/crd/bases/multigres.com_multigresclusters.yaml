@@ -12370,6 +12370,34 @@ spec:
                 - key
                 - name
                 type: object
+              postgresProxy:
+                description: |-
+                  PostgresProxy configures how multigateway treats PostgreSQL connections
+                  forwarded by a proxy that sends PROXY protocol v2 headers. It applies
+                  to the multigateway Deployments in distributed mode and to the
+                  minigres pod in Lite mode. Changing it restarts those pods.
+                properties:
+                  tlsOffload:
+                    description: |-
+                      TLSOffload lets multigateway accept a TLS handshake without the
+                      "postgresql" ALPN protocol after a PROXY v2 header that supplies a
+                      client address (--pg-tls-offload). A proxy that answers the client's
+                      SSLRequest itself and forwards the TLS bytes needs it for clients that
+                      send no ALPN. Multigateway still terminates TLS and authenticates the
+                      client. Requires certCommonName. Default: false.
+                    type: boolean
+                  trustedCIDRs:
+                    description: |-
+                      TrustedCIDRs restricts which TCP peers may send a PROXY v2 header
+                      (--pg-trusted-proxy-cidrs), in CIDR notation. When empty, multigateway
+                      accepts a header from any peer, and network access controls decide
+                      which peers can reach the listener.
+                    items:
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
               postgresSuperuser:
                 default: postgres
                 description: |-
@@ -12487,6 +12515,10 @@ spec:
             - message: lite mode requires exactly one cluster cell
               rule: '!has(self.mode) || self.mode != ''lite'' || size(self.cells)
                 == 1'
+            - message: postgresProxy.tlsOffload requires certCommonName
+              rule: '!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload)
+                || !self.postgresProxy.tlsOffload || (has(self.certCommonName) &&
+                size(self.certCommonName) > 0)'
           status:
             description: MultigresClusterStatus defines the observed state.
             properties:

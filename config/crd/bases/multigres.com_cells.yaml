@@ -1458,6 +1458,32 @@ spec:
                       Use "multigres_custom" for file-based sampling (requires SamplingConfigRef).
                     type: string
                 type: object
+              postgresProxy:
+                description: |-
+                  PostgresProxy configures PROXY protocol v2 handling on multigateway's
+                  PostgreSQL listeners. Inherited from MultigresCluster.Spec.PostgresProxy.
+                properties:
+                  tlsOffload:
+                    description: |-
+                      TLSOffload lets multigateway accept a TLS handshake without the
+                      "postgresql" ALPN protocol after a PROXY v2 header that supplies a
+                      client address (--pg-tls-offload). A proxy that answers the client's
+                      SSLRequest itself and forwards the TLS bytes needs it for clients that
+                      send no ALPN. Multigateway still terminates TLS and authenticates the
+                      client. Requires certCommonName. Default: false.
+                    type: boolean
+                  trustedCIDRs:
+                    description: |-
+                      TrustedCIDRs restricts which TCP peers may send a PROXY v2 header
+                      (--pg-trusted-proxy-cidrs), in CIDR notation. When empty, multigateway
+                      accepts a header from any peer, and network access controls decide
+                      which peers can reach the listener.
+                    items:
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
               region:
                 description: Region indicates the physical region (mutually exclusive
                   with zoneId via CEL validation).

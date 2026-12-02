@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -191,6 +193,54 @@ type TopoTLSConfig struct {
 // is safe to call on a nil receiver.
 func (c *TopoTLSConfig) IsEnabled() bool {
 	return c != nil && c.Enabled != nil && *c.Enabled
+}
+
+// PostgresProxyConfig configures how multigateway's PostgreSQL listeners treat
+// connections that arrive through a proxy sending PROXY protocol v2 headers.
+// Multigateway reads such a header whether or not this block is set. The
+// fields restrict which peers may send one and what a trusted header permits.
+type PostgresProxyConfig struct {
+	// TLSOffload lets multigateway accept a TLS handshake without the
+	// "postgresql" ALPN protocol after a PROXY v2 header that supplies a
+	// client address (--pg-tls-offload). A proxy that answers the client's
+	// SSLRequest itself and forwards the TLS bytes needs it for clients that
+	// send no ALPN. Multigateway still terminates TLS and authenticates the
+	// client. Requires certCommonName. Default: false.
+	// +optional
+	TLSOffload *bool `json:"tlsOffload,omitempty"`
+
+	// TrustedCIDRs restricts which TCP peers may send a PROXY v2 header
+	// (--pg-trusted-proxy-cidrs), in CIDR notation. When empty, multigateway
+	// accepts a header from any peer, and network access controls decide
+	// which peers can reach the listener.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	TrustedCIDRs []string `json:"trustedCIDRs,omitempty"`
+}
+
+// TLSOffloadEnabled reports whether TLS offload is enabled. It is safe to call
+// on a nil receiver.
+func (c *PostgresProxyConfig) TLSOffloadEnabled() bool {
+	return c != nil && c.TLSOffload != nil && *c.TLSOffload
+}
+
+// Args returns the multigateway flags for c, or nil when c sets nothing. Each
+// flag is emitted only when set: gateway images older than multigres 3a88c5e6
+// reject both flags at startup, so emitting an explicit default would
+// crash-loop every cluster pinned to such an image.
+func (c *PostgresProxyConfig) Args() []string {
+	if c == nil {
+		return nil
+	}
+	var args []string
+	if c.TLSOffloadEnabled() {
+		args = append(args, "--pg-tls-offload")
+	}
+	if len(c.TrustedCIDRs) > 0 {
+		args = append(args, "--pg-trusted-proxy-cidrs="+strings.Join(c.TrustedCIDRs, ","))
+	}
+	return args
 }
 
 // ContainerConfig defines generic container configuration.

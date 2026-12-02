@@ -78,6 +78,28 @@ func TestBuildLiteContainer_Args(t *testing.T) {
 			},
 			want: append(slices.Clone(base), hostname),
 		},
+		"public TLS with TLS offload and trusted proxies": {
+			mutate: func(s *multigresv1alpha1.Shard) {
+				s.Spec.CertCommonName = "db.example.com"
+				s.Spec.PostgresProxy = &multigresv1alpha1.PostgresProxyConfig{
+					TLSOffload:   ptr.To(true),
+					TrustedCIDRs: []string{"10.0.0.0/8"},
+				}
+			},
+			want: append(slices.Clone(base),
+				"--pg-tls-cert-file", litePublicTLSCertFile,
+				"--pg-tls-key-file", litePublicTLSKeyFile,
+				"--pg-tls-offload",
+				"--pg-trusted-proxy-cidrs=10.0.0.0/8",
+				hostname,
+			),
+		},
+		"postgres proxy empty": {
+			mutate: func(s *multigresv1alpha1.Shard) {
+				s.Spec.PostgresProxy = &multigresv1alpha1.PostgresProxyConfig{}
+			},
+			want: append(slices.Clone(base), hostname),
+		},
 		"backup configured": {
 			mutate: func(s *multigresv1alpha1.Shard) {
 				s.Spec.Backup = &multigresv1alpha1.BackupConfig{
