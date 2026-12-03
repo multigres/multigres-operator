@@ -171,19 +171,20 @@ func query(options queryOptions) error {
 
 	// pgx calls this after TCP connect and, for relayed probes, after the
 	// relay acknowledges SSLRequest. Earlier failures do not prove rejection.
+	// Return the connection on error so pgx can close it.
 	var reachedTLS bool
 	cfg.AfterNetConnect = func(ctx context.Context, _ *pgconn.Config, conn net.Conn) (net.Conn, error) {
 		secured, ok := conn.(*tls.Conn)
 		if !ok {
-			return nil, errors.New("expected a TLS connection")
+			return conn, errors.New("expected a TLS connection")
 		}
 		reachedTLS = true
 		if err := secured.HandshakeContext(ctx); err != nil {
-			return nil, err
+			return conn, err
 		}
 		state := secured.ConnectionState()
 		if len(state.VerifiedChains) == 0 || state.NegotiatedProtocol != options.alpn {
-			return nil, fmt.Errorf(
+			return conn, fmt.Errorf(
 				"expected verified TLS with ALPN %q, got %q",
 				options.alpn,
 				state.NegotiatedProtocol,
