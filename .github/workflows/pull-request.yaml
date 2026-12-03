@@ -86,3 +86,15 @@ jobs:
       mode: dedicated
       test-spec: minigres
       timeout-minutes: 60
+
+  postgres-proxy-e2e:
+    name: PostgreSQL proxy qualification
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_reusable-e2e.yaml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+      mode: dedicated
+      test-spec: postgresproxy
+      qualification-test: TestPostgresProxy
+      timeout-minutes: 30
