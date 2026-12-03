@@ -12390,14 +12390,15 @@ spec:
                       client address (--pg-tls-offload). A proxy that answers the client's
                       SSLRequest itself and forwards the TLS bytes needs it for clients that
                       send no ALPN. Multigateway still terminates TLS and authenticates the
-                      client. Requires certCommonName. Default: false.
+                      client. Requires certCommonName and at least one trustedCIDRs entry.
+                      Default: false.
                     type: boolean
                   trustedCIDRs:
                     description: |-
                       TrustedCIDRs restricts which TCP peers may send a PROXY v2 header
-                      (--pg-trusted-proxy-cidrs), in CIDR notation. When empty, multigateway
-                      accepts a header from any peer, and network access controls decide
-                      which peers can reach the listener.
+                      (--pg-trusted-proxy-cidrs), in CIDR notation. At least one entry is
+                      required when tlsOffload is enabled. Otherwise, an empty list leaves
+                      header acceptance to the runtime default, which trusts any TCP peer.
                     items:
                       type: string
                     maxItems: 32
@@ -12525,6 +12526,11 @@ spec:
               rule: '!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload)
                 || !self.postgresProxy.tlsOffload || (has(self.certCommonName) &&
                 size(self.certCommonName) > 0)'
+            - message: postgresProxy.tlsOffload requires at least one trustedCIDRs
+                entry
+              rule: '!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload)
+                || !self.postgresProxy.tlsOffload || (has(self.postgresProxy.trustedCIDRs)
+                && size(self.postgresProxy.trustedCIDRs) > 0)'
           status:
             description: MultigresClusterStatus defines the observed state.
             properties:

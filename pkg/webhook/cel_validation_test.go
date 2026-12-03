@@ -250,26 +250,36 @@ func TestCEL_MultigresCluster(t *testing.T) {
 func TestCEL_PostgresProxyTLSOffload(t *testing.T) {
 	t.Parallel()
 
-	const rule = "postgresProxy.tlsOffload requires certCommonName"
+	trustedCIDRs := []string{"10.0.0.0/8"}
 	tests := []struct {
 		name       string
 		commonName string
 		proxy      *multigresv1alpha1.PostgresProxyConfig
-		wantReject bool
+		wantError  string
 	}{
 		{
-			name:       "offload without certCommonName",
-			proxy:      &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(true)},
-			wantReject: true,
+			name: "offload without certCommonName",
+			proxy: &multigresv1alpha1.PostgresProxyConfig{
+				TLSOffload: ptr.To(true), TrustedCIDRs: trustedCIDRs,
+			},
+			wantError: "postgresProxy.tlsOffload requires certCommonName",
 		},
 		{
-			name:       "offload with certCommonName",
+			name:       "offload without trusted CIDRs",
 			commonName: "db.example.com",
 			proxy:      &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(true)},
+			wantError:  "postgresProxy.tlsOffload requires at least one trustedCIDRs entry",
+		},
+		{
+			name:       "offload with certificate and trusted CIDRs",
+			commonName: "db.example.com",
+			proxy: &multigresv1alpha1.PostgresProxyConfig{
+				TLSOffload: ptr.To(true), TrustedCIDRs: trustedCIDRs,
+			},
 		},
 		{
 			name:  "trusted CIDRs without certCommonName",
-			proxy: &multigresv1alpha1.PostgresProxyConfig{TrustedCIDRs: []string{"10.0.0.0/8"}},
+			proxy: &multigresv1alpha1.PostgresProxyConfig{TrustedCIDRs: trustedCIDRs},
 		},
 		{
 			name:  "offload off without certCommonName",
@@ -285,6 +295,7 @@ func TestCEL_PostgresProxyTLSOffload(t *testing.T) {
 					Namespace: testNamespace,
 				},
 				Spec: multigresv1alpha1.MultigresClusterSpec{
+					Cells:          []multigresv1alpha1.CellConfig{{Name: "zone-a", ZoneID: "use1-az1"}},
 					CertCommonName: tc.commonName,
 					PostgresProxy:  tc.proxy,
 				},
@@ -294,11 +305,14 @@ func TestCEL_PostgresProxyTLSOffload(t *testing.T) {
 			if err == nil {
 				t.Cleanup(func() { _ = k8sClient.Delete(ctx, cluster) })
 			}
-			// Other rules and the webhook may reject this minimal cluster,
-			// so assert only on this rule's message.
-			rejected := err != nil && strings.Contains(err.Error(), rule)
-			if rejected != tc.wantReject {
-				t.Fatalf("rejected by %q = %v, want %v (err: %v)", rule, rejected, tc.wantReject, err)
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatalf("expected configuration to be admitted: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected rejection containing %q, got %v", tc.wantError, err)
 			}
 		})
 	}

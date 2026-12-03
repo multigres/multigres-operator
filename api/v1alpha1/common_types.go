@@ -206,14 +206,15 @@ type PostgresProxyConfig struct {
 	// client address (--pg-tls-offload). A proxy that answers the client's
 	// SSLRequest itself and forwards the TLS bytes needs it for clients that
 	// send no ALPN. Multigateway still terminates TLS and authenticates the
-	// client. Requires certCommonName. Default: false.
+	// client. Requires certCommonName and at least one trustedCIDRs entry.
+	// Default: false.
 	// +optional
 	TLSOffload *bool `json:"tlsOffload,omitempty"`
 
 	// TrustedCIDRs restricts which TCP peers may send a PROXY v2 header
-	// (--pg-trusted-proxy-cidrs), in CIDR notation. When empty, multigateway
-	// accepts a header from any peer, and network access controls decide
-	// which peers can reach the listener.
+	// (--pg-trusted-proxy-cidrs), in CIDR notation. At least one entry is
+	// required when tlsOffload is enabled. Otherwise, an empty list leaves
+	// header acceptance to the runtime default, which trusts any TCP peer.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=32
