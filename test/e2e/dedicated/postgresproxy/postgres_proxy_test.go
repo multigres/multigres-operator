@@ -5,7 +5,6 @@ package postgresproxy_test
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -95,15 +94,24 @@ func TestPostgresProxy(t *testing.T) {
 				hostname:  cr.Spec.CertCommonName,
 				ca:        ca,
 			}
-			probe.waitForQuery(t, first.Status.PodIP, true)
-			probe.requireRejected(t, second.Status.PodIP, gateway.Name, mode.container)
+			firstRelay := net.JoinHostPort(first.Status.PodIP, strconv.Itoa(proxyPort))
+			secondRelay := net.JoinHostPort(second.Status.PodIP, strconv.Itoa(proxyPort))
+			probe.waitForQuery(t, firstRelay, "-write")
+			probe.requireRejected(t, secondRelay)
+
+			// Use the trusted peer for both headerless probes so the only
+			// difference between them is the presence of PostgreSQL ALPN.
+			direct := probe
+			direct.clientPod = first.Name
+			direct.waitForQuery(t, backend, "-direct", "-alpn=postgresql")
+			direct.requireRejected(t, backend, "-direct")
 
 			updated := cr.DeepCopy()
 			updated.Spec.PostgresProxy.TrustedCIDRs = []string{secondCIDR}
 			require.NoError(t, c.Patch(t.Context(), updated, client.MergeFrom(cr)))
-			replacement := waitForGateway(t, ns, service, mode.container, secondCIDR, gateway.UID)
-			probe.waitForQuery(t, second.Status.PodIP, false)
-			probe.requireRejected(t, first.Status.PodIP, replacement.Name, mode.container)
+			waitForGateway(t, ns, service, mode.container, secondCIDR, gateway.UID)
+			probe.waitForQuery(t, secondRelay)
+			probe.requireRejected(t, firstRelay)
 		})
 	}
 }
@@ -253,49 +261,35 @@ type sqlProbe struct {
 	ca                             []byte
 }
 
-func (p sqlProbe) run(ctx context.Context, proxyIP string, write bool) (string, error) {
-	address := net.JoinHostPort(proxyIP, strconv.Itoa(proxyPort))
+func (p sqlProbe) run(ctx context.Context, address string, options ...string) (string, error) {
+	args := []string{
+		"--kubeconfig", cluster.Kubeconfig, "-n", p.namespace,
+		"exec", "-i", p.clientPod, "--", "/proxy", "-address", address, "-hostname", p.hostname,
+	}
 	// #nosec G204 -- The executable and flags are fixed and values come from test-owned pods.
-	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", cluster.Kubeconfig,
-		"-n", p.namespace, "exec", "-i", p.clientPod, "--", "/proxy",
-		"-address", address, "-hostname", p.hostname, fmt.Sprintf("-write=%t", write),
-	)
+	cmd := exec.CommandContext(ctx, "kubectl", append(args, options...)...)
 	cmd.Stdin = bytes.NewReader(p.ca)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
-func (p sqlProbe) waitForQuery(t *testing.T, proxyIP string, write bool) {
+func (p sqlProbe) waitForQuery(t *testing.T, address string, options ...string) {
 	t.Helper()
 	var output string
 	err := wait.PollUntilContextTimeout(t.Context(), 2*time.Second, 3*time.Minute, true,
 		func(ctx context.Context) (bool, error) {
-			out, err := p.run(ctx, proxyIP, write)
+			out, err := p.run(ctx, address, options...)
 			output = out
-			return err == nil &&
-				strings.Contains(out, "verified TLS without ALPN and SQL through PROXY v2"), nil
+			return err == nil, nil
 		},
 	)
-	require.NoError(t, err, "SQL through trusted proxy %s: %s", proxyIP, output)
-	t.Log(output)
+	require.NoError(t, err, "connect and run SQL through %s: %s", address, output)
+	t.Logf("%s: %s", address, output)
 }
 
-func (p sqlProbe) requireRejected(t *testing.T, proxyIP, gateway, container string) {
+func (p sqlProbe) requireRejected(t *testing.T, address string, options ...string) {
 	t.Helper()
-	const reason = "PROXY protocol: header from untrusted peer"
-	podLogs := cluster.Clientset.CoreV1().
-		Pods(p.namespace).
-		GetLogs(gateway, &corev1.PodLogOptions{Container: container})
-	before, err := podLogs.DoRaw(t.Context())
-	require.NoError(t, err)
-	out, err := p.run(t.Context(), proxyIP, false)
-	require.Error(t, err, "untrusted proxy %s executed SQL: %s", proxyIP, out)
-	err = wait.PollUntilContextTimeout(t.Context(), time.Second, 15*time.Second, true,
-		func(ctx context.Context) (bool, error) {
-			after, err := podLogs.DoRaw(ctx)
-			return bytes.Count(after, []byte(reason)) > bytes.Count(before, []byte(reason)), err
-		},
-	)
-	require.NoError(t, err, "gateway did not report rejecting untrusted proxy %s: %s", proxyIP, out)
-	t.Logf("gateway rejected untrusted proxy %s", proxyIP)
+	out, err := p.run(t.Context(), address, append(options, "-reject")...)
+	require.NoError(t, err, "expected gateway to reject startup through %s: %s", address, out)
+	t.Logf("%s: %s", address, out)
 }
