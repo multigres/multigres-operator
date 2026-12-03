@@ -5,6 +5,7 @@ package postgresproxy_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -289,7 +290,20 @@ func (p sqlProbe) waitForQuery(t *testing.T, address string, options ...string) 
 
 func (p sqlProbe) requireRejected(t *testing.T, address string, options ...string) {
 	t.Helper()
-	out, err := p.run(t.Context(), address, append(options, "-reject")...)
-	require.NoError(t, err, "expected gateway to reject startup through %s: %s", address, out)
-	t.Logf("%s: %s", address, out)
+	const probeUnavailableExitCode = 75 // The probe did not reach TLS.
+	var output string
+	err := wait.PollUntilContextTimeout(t.Context(), time.Second, 30*time.Second, true,
+		func(ctx context.Context) (bool, error) {
+			out, err := p.run(ctx, address, append(options, "-reject")...)
+			output = out
+			var status *exec.ExitError
+			if errors.As(err, &status) && status.ExitCode() == probeUnavailableExitCode {
+				// The Service may still be converging after workload replacement.
+				return false, nil
+			}
+			return err == nil, err
+		},
+	)
+	require.NoError(t, err, "expected gateway to reject startup through %s: %s", address, output)
+	t.Logf("%s: %s", address, output)
 }

@@ -24,6 +24,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// Exit status 75 (temporary failure) tells the test the probe never reached TLS.
+const probeUnavailableExitCode = 75
+
+var errProbeUnavailable = errors.New("probe did not reach gateway TLS startup")
+
 func main() {
 	listen := flag.String("listen", "", "proxy listen address")
 	backend := flag.String("backend", "", "PostgreSQL Service address to forward to")
@@ -51,6 +56,10 @@ func main() {
 		err = serve(*listen, *backend)
 	} else {
 		err = query(options)
+	}
+	if errors.Is(err, errProbeUnavailable) {
+		log.Print(err)
+		os.Exit(probeUnavailableExitCode)
 	}
 	if err != nil {
 		log.Fatal(err)
@@ -197,7 +206,10 @@ func query(options queryOptions) error {
 	defer cancel()
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
-		if options.reject && reachedTLS && startupRejected(err) {
+		if options.reject && !reachedTLS {
+			return fmt.Errorf("%w: %w", errProbeUnavailable, err)
+		}
+		if options.reject && startupRejected(err) {
 			fmt.Printf("connection rejected during startup: %v\n", err)
 			return nil
 		}
