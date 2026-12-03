@@ -648,7 +648,7 @@ spec:
 * **Pool Placement:** `pools` uses a `cells` list. This list typically contains only a few cells rather than using all available cells. Multiple cells can be listed to apply the same configuration across multiple zones and regions.
 * **PVC management:** Pool pods are managed directly by the operator (no StatefulSets). PVC lifecycle is controlled by `PVCDeletionPolicy` at the pool, shard, tablegroup, or cluster level.
 * **PVC volume expansion:** Increasing `storage.size` on a pool triggers in-place PVC expansion. The `StorageClass` must have `allowVolumeExpansion: true`. Shrinks are rejected at admission. See [pod-management-architecture.md](../pod-management-architecture.md#pvc-volume-expansion) for details.
-* **InitdbArgs:** An optional `initdbArgs` field passes extra arguments to `initdb` during PostgreSQL data directory initialization (e.g., `--locale-provider=icu --icu-locale=en_US.UTF-8`). This value is resolved through the same 4-level override chain and propagated as the `POSTGRES_INITDB_ARGS` environment variable on the pgctld container. It only takes effect when a pod initializes a new data directory.
+* **InitdbArgs:** An optional `initdbArgs` field passes extra arguments to `initdb` during PostgreSQL data directory initialization (e.g., `--locale-provider=icu --icu-locale=en_US.UTF-8`). This value is resolved through the same 4-level override chain and propagated as the `POSTGRES_INITDB_ARGS` environment variable on the pgctld container. Its `--wal-segsize` also configures the pgBackRest sidecar on every reconcile and must not change after initialization.
 
 ```yaml
 apiVersion: multigres.com/v1alpha1
@@ -660,8 +660,8 @@ spec:
   # Template strictly defines only Shard-scoped components.
 
   # InitdbArgs specifies extra arguments passed to initdb during PostgreSQL
-  # data directory initialization. Only takes effect when a pod initializes
-  # a new data directory. Applied to all pool pods in shards using this template.
+  # data directory initialization. --wal-segsize also sets the sidecar WAL
+  # segment size on each reconcile and must not change after initialization. Applied to all pool pods in shards using this template.
   # initdbArgs: "--locale-provider=icu --icu-locale=en_US.UTF-8"
 
   # MultiOrch is a shard-level component.

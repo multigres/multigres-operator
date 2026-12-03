@@ -5,7 +5,6 @@ package verification_test
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"testing"
 	"time"
 
@@ -153,8 +152,7 @@ func createStaticRWXVolume(t *testing.T, namespace string) {
 	t.Helper()
 
 	name := fmt.Sprintf("e2e-rwx-%s", namespace)
-	hostPath := "/var/local/multigres-e2e-rwx/" + namespace
-	prepareStaticRWXHostPath(t, hostPath)
+	hostPath := cluster.PrepareStaticRWXHostPath(t, namespace, "chmod", "0777")
 
 	_, err := cluster.Clientset.CoreV1().PersistentVolumes().Create(context.Background(), &corev1.PersistentVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -189,18 +187,6 @@ func createStaticRWXVolume(t *testing.T, namespace string) {
 	t.Cleanup(func() {
 		_ = cluster.Clientset.CoreV1().PersistentVolumes().Delete(context.Background(), name, metav1.DeleteOptions{})
 	})
-}
-
-func prepareStaticRWXHostPath(t *testing.T, path string) {
-	t.Helper()
-
-	node := cluster.Name + "-control-plane"
-	for _, args := range [][]string{{"mkdir", "-p", path}, {"chmod", "0777", path}} {
-		output, err := exec.CommandContext(context.Background(), "docker", append([]string{"exec", node}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s static RWX hostPath: %v\n%s", args[0], err, output)
-		}
-	}
 }
 
 func testPDB(t *testing.T) {

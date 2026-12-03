@@ -51,6 +51,12 @@ func BuildShard(
 		annotations[multigresv1alpha1.AnnotationTableGroupID] = id
 	}
 
+	location := tg.Spec.SidecarBackupLocation
+	// A resolved Lite shard backup does not by itself signal parent propagation.
+	if location != nil && tg.Spec.Mode == multigresv1alpha1.ModeLite {
+		location = shardSpec.Backup
+	}
+
 	shardCR := &multigresv1alpha1.Shard{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        shardNameFull,
@@ -81,6 +87,7 @@ func BuildShard(
 			Observability:             tg.Spec.Observability,
 			LogLevels:                 tg.Spec.LogLevels,
 			Backup:                    shardSpec.Backup,
+			SidecarBackupLocation:     location,
 			TopologyPruning:           tg.Spec.TopologyPruning,
 			DurabilityPolicy:          tg.Spec.DurabilityPolicy,
 			Mode:                      tg.Spec.Mode,

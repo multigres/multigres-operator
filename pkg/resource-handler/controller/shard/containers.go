@@ -129,7 +129,7 @@ const (
 	PgBackRestCipherKeyDataKey = "keys.json"
 
 	// PgBackRestCipherKeyFilePath is the full path to the mounted cipher key
-	// file, passed to multipooler via --pgbackrest-cipher-key-file.
+	// file, passed to the sidecar via --cipher-key-file.
 	PgBackRestCipherKeyFilePath = PgBackRestCipherKeyMountPath + "/" + PgBackRestCipherKeyDataKey
 	// ShardTLSVolumeName is the volume for the generated shard-side mTLS Secret.
 	ShardTLSVolumeName = "tls-certs"
@@ -398,16 +398,6 @@ func buildPgctldSidecar(
 		"--http-port=15400",
 	}
 
-	if shard.Spec.Backup != nil {
-		// pgBackRest TLS cert dir and port (enables the pgBackRest TLS server).
-		// Backup type/path/S3 config is resolved by multipooler from the etcd
-		// topology Database record, not via pgctld CLI flags.
-		args = append(args,
-			fmt.Sprintf("--pgbackrest-cert-dir=%s", PgBackRestCertMountPath),
-			fmt.Sprintf("--pgbackrest-port=%d", PgBackRestPort),
-		)
-	}
-
 	env := []corev1.EnvVar{
 		{
 			Name:  "PGDATA",
@@ -431,7 +421,6 @@ func buildPgctldSidecar(
 		Name:  "POSTGRES_INITDB_EXTRA_CONF",
 		Value: PostgresConfigFilePath,
 	})
-	env = append(env, s3EnvVars(shard.Spec.Backup)...)
 	if otelVars := buildRuntimeOTELEnvVars(shard, "pgctld"); len(otelVars) > 0 {
 		env = append(env, otelVars...)
 	}
@@ -440,10 +429,6 @@ func buildPgctldSidecar(
 		{
 			Name:      DataVolumeName,
 			MountPath: DataMountPath,
-		},
-		{
-			Name:      BackupVolumeName,
-			MountPath: BackupMountPath,
 		},
 		{
 			Name:      SocketDirVolumeName,
@@ -455,18 +440,12 @@ func buildPgctldSidecar(
 			ReadOnly:  true,
 		},
 		postgresPasswordVolumeMount(),
+		pgbackrestWALSocketMount(),
 		{
 			Name:      PostgresConfigVolumeName,
 			MountPath: PostgresConfigMountPath,
 			ReadOnly:  true,
 		},
-	}
-	if shard.Spec.Backup != nil {
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
-			Name:      PgBackRestCertVolumeName,
-			MountPath: PgBackRestCertMountPath,
-			ReadOnly:  true,
-		})
 	}
 	if initSecretsConfigured(shard) {
 		volumeMounts = append(volumeMounts, postgresInitSecretsVolumeMount())
@@ -580,6 +559,18 @@ const (
 	topoGlobalRootFlag    = "--topo-global-root="
 )
 
+// shardScopeArgs is shared by the multipooler, minigres and pgBackRest sidecar.
+func shardScopeArgs(shard *multigresv1alpha1.Shard) []string {
+	args := []string{
+		"--table-group=" + string(shard.Spec.TableGroupName),
+		"--shard=" + string(shard.Spec.ShardName),
+	}
+	if id := multigresv1alpha1.TableGroupIDOf(shard); id > 0 {
+		args = append(args, "--tablegroup-id="+strconv.FormatInt(id, 10))
+	}
+	return args
+}
+
 // buildMultipoolerContainer creates the multipooler container spec.
 // Runs as a regular (non-sidecar) container so it receives SIGTERM before
 // pgctld and can call pgctld.Stop() during its graceful shutdown; see
@@ -607,10 +598,9 @@ func buildMultipoolerContainer(
 		topoGlobalRootFlag + shard.Spec.GlobalTopoServer.RootPath,
 		"--cell=" + cellName,
 		"--database=" + string(shard.Spec.DatabaseName),
-		"--table-group=" + string(shard.Spec.TableGroupName),
-		"--shard=" + string(shard.Spec.ShardName),
 		"--service-id=" + serviceID,
 		"--pgctld-addr=localhost:15470",
+		pgbackrestControlSocketArg(),
 		"--pg-port=5432",
 		"--log-level=" + string(shard.Spec.LogLevels.Multipooler),
 		// Without this flag, multipooler's default gRPC keepalive enforcement policy
@@ -619,21 +609,8 @@ func buildMultipoolerContainer(
 		"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
 	}
 
-	// A dynamic tablegroup's poolers register with its catalog id, which is
-	// what CREATE TABLEGROUP's completion check keys on.
-	// Emitted only for dynamic shards, so other shards keep their args and
-	// pooler images without the flag keep starting.
-	if id := multigresv1alpha1.TableGroupIDOf(shard); id > 0 {
-		args = append(args, "--tablegroup-id="+strconv.FormatInt(id, 10))
-	}
+	args = append(args, shardScopeArgs(shard)...)
 
-	if shard.Spec.Backup != nil {
-		args = append(args,
-			"--pgbackrest-cert-file="+PgBackRestCertMountPath+"/pgbackrest.crt",
-			"--pgbackrest-key-file="+PgBackRestCertMountPath+"/pgbackrest.key",
-			"--pgbackrest-ca-file="+PgBackRestCertMountPath+"/ca.crt",
-		)
-	}
 	if shardTLSConfigured(shard) {
 		args = append(args,
 			"--grpc-cert", ShardTLSCertFile,
@@ -644,12 +621,6 @@ func buildMultipoolerContainer(
 	}
 	if multigresv1alpha1.TopoClientTLSConfigured(shard.Spec.GlobalTopoServer) {
 		args = append(args, multigresv1alpha1.TopoClientTLSArgs()...)
-	}
-
-	if shard.Spec.Backup != nil && shard.Spec.Backup.Encryption != nil {
-		args = append(args,
-			"--pgbackrest-cipher-key-file="+PgBackRestCipherKeyFilePath,
-		)
 	}
 
 	c := corev1.Container{
@@ -697,7 +668,6 @@ func buildMultipoolerContainer(
 		pgUserEnvVar(shard.Spec.PostgresSuperuser),
 		pgPasswordFileEnvVar(),
 	}
-	env = append(env, s3EnvVars(shard.Spec.Backup)...)
 	if otelVars := buildRuntimeOTELEnvVars(shard, "multipooler"); len(otelVars) > 0 {
 		env = append(env, otelVars...)
 	}
@@ -705,32 +675,15 @@ func buildMultipoolerContainer(
 
 	c.VolumeMounts = []corev1.VolumeMount{
 		{
-			Name:      DataVolumeName, // Shares PVC with postgres for pgbackrest configs and sockets
+			Name:      DataVolumeName, // Shares PGDATA and the PostgreSQL socket with pgctld
 			MountPath: PoolerDirMountPath,
-		},
-		{
-			Name:      BackupVolumeName,
-			MountPath: BackupMountPath,
 		},
 		{
 			Name:      SocketDirVolumeName,
 			MountPath: SocketDirMountPath,
 		},
 		postgresPasswordVolumeMount(),
-	}
-	if shard.Spec.Backup != nil {
-		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
-			Name:      PgBackRestCertVolumeName,
-			MountPath: PgBackRestCertMountPath,
-			ReadOnly:  true,
-		})
-	}
-	if shard.Spec.Backup != nil && shard.Spec.Backup.Encryption != nil {
-		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
-			Name:      PgBackRestCipherKeyVolumeName,
-			MountPath: PgBackRestCipherKeyMountPath,
-			ReadOnly:  true,
-		})
+		pgbackrestControlSocketMount(),
 	}
 
 	if shardTLSConfigured(shard) {
@@ -777,10 +730,9 @@ func buildLiteContainer(
 		"--topo-global-root=" + shard.Spec.GlobalTopoServer.RootPath,
 		"--cell=" + cellName,
 		"--database=" + string(shard.Spec.DatabaseName),
-		"--table-group=" + string(shard.Spec.TableGroupName),
-		"--shard=" + string(shard.Spec.ShardName),
 		"--service-id=" + serviceID,
 		"--pgctld-addr=localhost:15470",
+		pgbackrestControlSocketArg(),
 		// Lite has no replacement primary; keep retrying after recoverable failures.
 		"--postgres-unrecoverable-timeout=0",
 		"--log-level=" + string(shard.Spec.LogLevels.Multipooler),
@@ -788,6 +740,7 @@ func buildLiteContainer(
 		"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
 	}
 
+	args = append(args, shardScopeArgs(shard)...)
 	if cv := shard.Spec.GatewayClusterViews; cv != nil && ptr.Deref(cv.Enabled, false) {
 		args = append(args, "--enable-cluster-views=true")
 	}
@@ -795,13 +748,6 @@ func buildLiteContainer(
 		args = append(args,
 			"--pg-tls-cert-file", litePublicTLSCertFile,
 			"--pg-tls-key-file", litePublicTLSKeyFile,
-		)
-	}
-	if shard.Spec.Backup != nil {
-		args = append(args,
-			"--pgbackrest-cert-file="+PgBackRestCertMountPath+"/pgbackrest.crt",
-			"--pgbackrest-key-file="+PgBackRestCertMountPath+"/pgbackrest.key",
-			"--pgbackrest-ca-file="+PgBackRestCertMountPath+"/ca.crt",
 		)
 	}
 	// Only the external admin server uses TLS. Minigres reaches its local
@@ -816,11 +762,6 @@ func buildLiteContainer(
 	}
 	if multigresv1alpha1.TopoClientTLSConfigured(shard.Spec.GlobalTopoServer) {
 		args = append(args, multigresv1alpha1.TopoClientTLSArgs()...)
-	}
-	if shard.Spec.Backup != nil && shard.Spec.Backup.Encryption != nil {
-		args = append(args,
-			"--pgbackrest-cipher-key-file="+PgBackRestCipherKeyFilePath,
-		)
 	}
 	args = append(args, "--hostname=$(POD_IP)")
 
@@ -878,7 +819,6 @@ func buildLiteContainer(
 		pgUserEnvVar(shard.Spec.PostgresSuperuser),
 		pgPasswordFileEnvVar(),
 	}
-	env = append(env, s3EnvVars(shard.Spec.Backup)...)
 	if otelVars := buildRuntimeOTELEnvVars(shard, "minigres"); len(otelVars) > 0 {
 		env = append(env, otelVars...)
 	}
@@ -890,33 +830,16 @@ func buildLiteContainer(
 			MountPath: PoolerDirMountPath,
 		},
 		{
-			Name:      BackupVolumeName,
-			MountPath: BackupMountPath,
-		},
-		{
 			Name:      SocketDirVolumeName,
 			MountPath: SocketDirMountPath,
 		},
 		postgresPasswordVolumeMount(),
+		pgbackrestControlSocketMount(),
 	}
 	if shard.Spec.CertCommonName != "" {
 		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
 			Name:      litePublicTLSVolumeName,
 			MountPath: litePublicTLSMountPath,
-			ReadOnly:  true,
-		})
-	}
-	if shard.Spec.Backup != nil {
-		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
-			Name:      PgBackRestCertVolumeName,
-			MountPath: PgBackRestCertMountPath,
-			ReadOnly:  true,
-		})
-	}
-	if shard.Spec.Backup != nil && shard.Spec.Backup.Encryption != nil {
-		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
-			Name:      PgBackRestCipherKeyVolumeName,
-			MountPath: PgBackRestCipherKeyMountPath,
 			ReadOnly:  true,
 		})
 	}
@@ -1043,8 +966,6 @@ func buildRuntimeOTELEnvVars(
 	)
 }
 
-// buildPoolVolumes assembles the complete list of volumes for a pool pod.
-// Conditionally includes the pgBackRest cert volume when backup is configured.
 // buildPostgresConfigVolume projects the operator-rendered postgresql.conf from
 // the per-shard config ConfigMap to the expected filename so pgctld picks it up
 // via POSTGRES_INITDB_EXTRA_CONF.
@@ -1081,7 +1002,6 @@ func buildPostgresExporterQueriesVolume(shard *multigresv1alpha1.Shard) corev1.V
 
 func buildPoolVolumes(shard *multigresv1alpha1.Shard, cellName string) []corev1.Volume {
 	volumes := []corev1.Volume{
-		buildSharedBackupVolume(shard),
 		buildSocketDirVolume(),
 		buildPgHbaVolume(shard.Name),
 		buildPostgresPasswordVolume(shard),
@@ -1092,11 +1012,9 @@ func buildPoolVolumes(shard *multigresv1alpha1.Shard, cellName string) []corev1.
 		volumes = append(volumes, *initSecretsVol)
 	}
 	volumes = append(volumes, buildPostgresMountsVolumes(shard)...)
-	if certVol := buildPgBackRestCertVolume(shard); certVol != nil {
-		volumes = append(volumes, *certVol)
-	}
-	if cipherVol := buildPgBackRestCipherKeyVolume(shard); cipherVol != nil {
-		volumes = append(volumes, *cipherVol)
+	volumes = append(volumes, buildPgBackRestVolumes(shard)...)
+	if sidecarLocation(shard).Type == multigresv1alpha1.BackupTypeFilesystem {
+		volumes = append(volumes, buildSharedBackupVolume(shard))
 	}
 	if shardTLSConfigured(shard) {
 		volumes = append(volumes, buildShardTLSVolume(
@@ -1118,35 +1036,22 @@ func buildPoolVolumes(shard *multigresv1alpha1.Shard, cellName string) []corev1.
 	return volumes
 }
 
-// buildSharedBackupVolume creates the backup volume for pgbackrest.
-// If type is Filesystem, references the shared PVC (per-shard).
-// If type is S3 (or nil), uses an emptyDir for local scratch/spool.
+// buildSharedBackupVolume references the filesystem repository's per-shard PVC.
 func buildSharedBackupVolume(shard *multigresv1alpha1.Shard) corev1.Volume {
-	// Default to EmptyDir (for S3 or no backup config)
-	source := corev1.VolumeSource{
-		EmptyDir: &corev1.EmptyDirVolumeSource{},
-	}
-
-	if shard.Spec.Backup != nil &&
-		shard.Spec.Backup.Type == multigresv1alpha1.BackupTypeFilesystem {
-		source = corev1.VolumeSource{
+	return corev1.Volume{
+		Name: BackupVolumeName,
+		VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 				ClaimName: BuildSharedBackupPVCName(shard),
 			},
-		}
-	}
-
-	return corev1.Volume{
-		Name:         BackupVolumeName,
-		VolumeSource: source,
+		},
 	}
 }
 
 // buildPgBackRestCertVolume creates the volume for pgBackRest TLS certificates.
-// Returns nil if backup is not configured.
 //
 // Both modes use a projected volume to rename tls.crt → pgbackrest.crt and
-// tls.key → pgbackrest.key, matching upstream pgctld/multipooler expectations.
+// tls.key → pgbackrest.key, matching the sidecar's certificate filenames.
 // This makes the user-provided mode directly compatible with cert-manager's
 // standard Secret output (ca.crt, tls.crt, tls.key).
 //
@@ -1154,17 +1059,11 @@ func buildSharedBackupVolume(shard *multigresv1alpha1.Shard) corev1.Volume {
 //   - Auto-generated: projects from two operator-managed Secrets
 //     ({shard}-pgbackrest-ca and {shard}-pgbackrest-tls).
 func buildPgBackRestCertVolume(shard *multigresv1alpha1.Shard) *corev1.Volume {
-	if shard.Spec.Backup == nil {
-		return nil
-	}
-
 	defaultMode := int32(0o440)
 
 	// User-provided Secret: project with key renaming for cert-manager compatibility.
 	// Cert-manager outputs ca.crt, tls.crt, tls.key — we rename to match upstream.
-	if shard.Spec.Backup.PgBackRestTLS != nil &&
-		shard.Spec.Backup.PgBackRestTLS.SecretName != "" {
-		secretName := shard.Spec.Backup.PgBackRestTLS.SecretName
+	if secretName := sidecarTLSSecretName(shard); secretName != "" {
 		return &corev1.Volume{
 			Name: PgBackRestCertVolumeName,
 			VolumeSource: corev1.VolumeSource{
@@ -1227,11 +1126,12 @@ func buildPgBackRestCertVolume(shard *multigresv1alpha1.Shard) *corev1.Volume {
 // buildPgBackRestCipherKeyVolume creates the volume for the pgBackRest backup
 // encryption cipher key file. Returns nil if encryption is not configured.
 func buildPgBackRestCipherKeyVolume(shard *multigresv1alpha1.Shard) *corev1.Volume {
-	if shard.Spec.Backup == nil || shard.Spec.Backup.Encryption == nil {
+	encryption := sidecarEncryption(shard)
+	if encryption == nil {
 		return nil
 	}
 
-	secretName := shard.Spec.Backup.Encryption.SecretName
+	secretName := encryption.SecretName
 
 	// secret must be readable by users.
 	defaultMode := int32(0o444)
@@ -1276,50 +1176,4 @@ func postgresSuperuserOrDefault(user string) string {
 		return "postgres"
 	}
 	return user
-}
-
-// s3EnvVars returns the AWS environment variables needed for S3 backup.
-// Returns nil if backup is not configured for S3.
-func s3EnvVars(backup *multigresv1alpha1.BackupConfig) []corev1.EnvVar {
-	if backup == nil ||
-		backup.Type != multigresv1alpha1.BackupTypeS3 ||
-		backup.S3 == nil {
-		return nil
-	}
-
-	var envs []corev1.EnvVar
-
-	if backup.S3.Region != "" {
-		envs = append(envs, corev1.EnvVar{
-			Name:  "AWS_REGION",
-			Value: backup.S3.Region,
-		})
-	}
-
-	if backup.S3.CredentialsSecret != "" {
-		envs = append(envs, corev1.EnvVar{
-			Name: "AWS_ACCESS_KEY_ID",
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: backup.S3.CredentialsSecret,
-					},
-					Key: "AWS_ACCESS_KEY_ID",
-				},
-			},
-		})
-		envs = append(envs, corev1.EnvVar{
-			Name: "AWS_SECRET_ACCESS_KEY",
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: backup.S3.CredentialsSecret,
-					},
-					Key: "AWS_SECRET_ACCESS_KEY",
-				},
-			},
-		})
-	}
-
-	return envs
 }

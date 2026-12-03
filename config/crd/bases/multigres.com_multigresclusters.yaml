@@ -143,11 +143,72 @@ spec:
                       bucket:
                         minLength: 1
                         type: string
+                      ca:
+                        description: |-
+                          CA references a PEM trust bundle for an S3-compatible endpoint.
+                          The pgBackRest sidecar mounts the bundle at /etc/pgbackrest/s3-ca/ca.crt
+                          (S3CAFilePath). The effective database backup location records this
+                          path as ca_file in topology.
+                          A CA cannot be combined with verifyTLS: false. At a lower level it
+                          replaces a CA or a verifyTLS: false set above.
+                        properties:
+                          configMap:
+                            description: ConfigMap references a key of a ConfigMap.
+                            properties:
+                              key:
+                                description: Key is the key that holds the PEM bundle.
+                                  It defaults to ca.crt.
+                                maxLength: 253
+                                pattern: ^[-._a-zA-Z0-9]+$
+                                type: string
+                                x-kubernetes-validations:
+                                - message: 'must be a key a Secret or ConfigMap can
+                                    have: not ''.'', and not starting with ''..'''
+                                  rule: self != '.' && !self.startsWith('..')
+                              name:
+                                description: Name is the name of the Secret or ConfigMap.
+                                maxLength: 253
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          secret:
+                            description: Secret references a key of a Secret.
+                            properties:
+                              key:
+                                description: Key is the key that holds the PEM bundle.
+                                  It defaults to ca.crt.
+                                maxLength: 253
+                                pattern: ^[-._a-zA-Z0-9]+$
+                                type: string
+                                x-kubernetes-validations:
+                                - message: 'must be a key a Secret or ConfigMap can
+                                    have: not ''.'', and not starting with ''..'''
+                                  rule: self != '.' && !self.startsWith('..')
+                              name:
+                                description: Name is the name of the Secret or ConfigMap.
+                                maxLength: 253
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                        type: object
+                        x-kubernetes-validations:
+                        - message: exactly one of secret and configMap must be set
+                          rule: has(self.secret) != has(self.configMap)
                       credentialsSecret:
                         description: CredentialsSecret is the name of the Secret containing
                           AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
                         type: string
                       endpoint:
+                        description: |-
+                          Endpoint is an S3-compatible service address: a bare host[:port] (uses TLS)
+                          or https://host[:port] with an optional trailing slash. Omit for the AWS
+                          default. Credentials, non-root paths, queries and fragments are not supported.
                         type: string
                       keyPrefix:
                         description: |-
@@ -167,9 +228,17 @@ spec:
                           ServiceAccountName is the name of the ServiceAccount to use for IRSA-based S3 authentication.
                           The ServiceAccount must exist in the same namespace and be annotated with
                           eks.amazonaws.com/role-arn pointing to an IAM role with S3 permissions.
-                          The operator does NOT create this ServiceAccount — the user must create it externally.
+                          The operator does NOT create this ServiceAccount; the user must create it externally.
                         type: string
                       useEnvCredentials:
+                        type: boolean
+                      verifyTLS:
+                        description: |-
+                          VerifyTLS is the S3 certificate verification policy used by the
+                          pgBackRest sidecar. An explicit false sets skip_tls_verify in the
+                          effective database backup location in topology. At a lower level,
+                          false replaces a CA set above, and true replaces a false set above
+                          and keeps a CA.
                         type: boolean
                     required:
                     - bucket
@@ -182,9 +251,12 @@ spec:
                         > 0 && has(self.credentialsSecret) && size(self.credentialsSecret)
                         > 0)'
                     - message: serviceAccountName and useEnvCredentials are mutually
-                        exclusive — IRSA credentials are handled automatically
+                        exclusive; IRSA credentials are handled automatically
                       rule: '!(has(self.serviceAccountName) && size(self.serviceAccountName)
                         > 0 && has(self.useEnvCredentials) && self.useEnvCredentials)'
+                    - message: 'ca and verifyTLS: false are mutually exclusive: a
+                        CA has no effect when the certificate is not verified'
+                      rule: '!(has(self.ca) && has(self.verifyTLS) && !self.verifyTLS)'
                   type:
                     description: Type is the backup storage backend (filesystem or
                       s3).
@@ -2881,11 +2953,77 @@ spec:
                             bucket:
                               minLength: 1
                               type: string
+                            ca:
+                              description: |-
+                                CA references a PEM trust bundle for an S3-compatible endpoint.
+                                The pgBackRest sidecar mounts the bundle at /etc/pgbackrest/s3-ca/ca.crt
+                                (S3CAFilePath). The effective database backup location records this
+                                path as ca_file in topology.
+                                A CA cannot be combined with verifyTLS: false. At a lower level it
+                                replaces a CA or a verifyTLS: false set above.
+                              properties:
+                                configMap:
+                                  description: ConfigMap references a key of a ConfigMap.
+                                  properties:
+                                    key:
+                                      description: Key is the key that holds the PEM
+                                        bundle. It defaults to ca.crt.
+                                      maxLength: 253
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                      x-kubernetes-validations:
+                                      - message: 'must be a key a Secret or ConfigMap
+                                          can have: not ''.'', and not starting with
+                                          ''..'''
+                                        rule: self != '.' && !self.startsWith('..')
+                                    name:
+                                      description: Name is the name of the Secret
+                                        or ConfigMap.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                secret:
+                                  description: Secret references a key of a Secret.
+                                  properties:
+                                    key:
+                                      description: Key is the key that holds the PEM
+                                        bundle. It defaults to ca.crt.
+                                      maxLength: 253
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                      type: string
+                                      x-kubernetes-validations:
+                                      - message: 'must be a key a Secret or ConfigMap
+                                          can have: not ''.'', and not starting with
+                                          ''..'''
+                                        rule: self != '.' && !self.startsWith('..')
+                                    name:
+                                      description: Name is the name of the Secret
+                                        or ConfigMap.
+                                      maxLength: 253
+                                      minLength: 1
+                                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                              type: object
+                              x-kubernetes-validations:
+                              - message: exactly one of secret and configMap must
+                                  be set
+                                rule: has(self.secret) != has(self.configMap)
                             credentialsSecret:
                               description: CredentialsSecret is the name of the Secret
                                 containing AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
                               type: string
                             endpoint:
+                              description: |-
+                                Endpoint is an S3-compatible service address: a bare host[:port] (uses TLS)
+                                or https://host[:port] with an optional trailing slash. Omit for the AWS
+                                default. Credentials, non-root paths, queries and fragments are not supported.
                               type: string
                             keyPrefix:
                               description: |-
@@ -2905,9 +3043,17 @@ spec:
                                 ServiceAccountName is the name of the ServiceAccount to use for IRSA-based S3 authentication.
                                 The ServiceAccount must exist in the same namespace and be annotated with
                                 eks.amazonaws.com/role-arn pointing to an IAM role with S3 permissions.
-                                The operator does NOT create this ServiceAccount — the user must create it externally.
+                                The operator does NOT create this ServiceAccount; the user must create it externally.
                               type: string
                             useEnvCredentials:
+                              type: boolean
+                            verifyTLS:
+                              description: |-
+                                VerifyTLS is the S3 certificate verification policy used by the
+                                pgBackRest sidecar. An explicit false sets skip_tls_verify in the
+                                effective database backup location in topology. At a lower level,
+                                false replaces a CA set above, and true replaces a false set above
+                                and keeps a CA.
                               type: boolean
                           required:
                           - bucket
@@ -2920,9 +3066,12 @@ spec:
                               > 0 && has(self.credentialsSecret) && size(self.credentialsSecret)
                               > 0)'
                           - message: serviceAccountName and useEnvCredentials are
-                              mutually exclusive — IRSA credentials are handled automatically
+                              mutually exclusive; IRSA credentials are handled automatically
                             rule: '!(has(self.serviceAccountName) && size(self.serviceAccountName)
                               > 0 && has(self.useEnvCredentials) && self.useEnvCredentials)'
+                          - message: 'ca and verifyTLS: false are mutually exclusive:
+                              a CA has no effect when the certificate is not verified'
+                            rule: '!(has(self.ca) && has(self.verifyTLS) && !self.verifyTLS)'
                         type:
                           description: Type is the backup storage backend (filesystem
                             or s3).
@@ -3038,12 +3187,80 @@ spec:
                                   bucket:
                                     minLength: 1
                                     type: string
+                                  ca:
+                                    description: |-
+                                      CA references a PEM trust bundle for an S3-compatible endpoint.
+                                      The pgBackRest sidecar mounts the bundle at /etc/pgbackrest/s3-ca/ca.crt
+                                      (S3CAFilePath). The effective database backup location records this
+                                      path as ca_file in topology.
+                                      A CA cannot be combined with verifyTLS: false. At a lower level it
+                                      replaces a CA or a verifyTLS: false set above.
+                                    properties:
+                                      configMap:
+                                        description: ConfigMap references a key of
+                                          a ConfigMap.
+                                        properties:
+                                          key:
+                                            description: Key is the key that holds
+                                              the PEM bundle. It defaults to ca.crt.
+                                            maxLength: 253
+                                            pattern: ^[-._a-zA-Z0-9]+$
+                                            type: string
+                                            x-kubernetes-validations:
+                                            - message: 'must be a key a Secret or
+                                                ConfigMap can have: not ''.'', and
+                                                not starting with ''..'''
+                                              rule: self != '.' && !self.startsWith('..')
+                                          name:
+                                            description: Name is the name of the Secret
+                                              or ConfigMap.
+                                            maxLength: 253
+                                            minLength: 1
+                                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                            type: string
+                                        required:
+                                        - name
+                                        type: object
+                                      secret:
+                                        description: Secret references a key of a
+                                          Secret.
+                                        properties:
+                                          key:
+                                            description: Key is the key that holds
+                                              the PEM bundle. It defaults to ca.crt.
+                                            maxLength: 253
+                                            pattern: ^[-._a-zA-Z0-9]+$
+                                            type: string
+                                            x-kubernetes-validations:
+                                            - message: 'must be a key a Secret or
+                                                ConfigMap can have: not ''.'', and
+                                                not starting with ''..'''
+                                              rule: self != '.' && !self.startsWith('..')
+                                          name:
+                                            description: Name is the name of the Secret
+                                              or ConfigMap.
+                                            maxLength: 253
+                                            minLength: 1
+                                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                            type: string
+                                        required:
+                                        - name
+                                        type: object
+                                    type: object
+                                    x-kubernetes-validations:
+                                    - message: exactly one of secret and configMap
+                                        must be set
+                                      rule: has(self.secret) != has(self.configMap)
                                   credentialsSecret:
                                     description: CredentialsSecret is the name of
                                       the Secret containing AWS_ACCESS_KEY_ID and
                                       AWS_SECRET_ACCESS_KEY.
                                     type: string
                                   endpoint:
+                                    description: |-
+                                      Endpoint is an S3-compatible service address: a bare host[:port] (uses TLS)
+                                      or https://host[:port] with an optional trailing slash. Omit for the AWS
+                                      default. Credentials, non-root paths, queries and fragments are not supported.
                                     type: string
                                   keyPrefix:
                                     description: |-
@@ -3063,9 +3280,17 @@ spec:
                                       ServiceAccountName is the name of the ServiceAccount to use for IRSA-based S3 authentication.
                                       The ServiceAccount must exist in the same namespace and be annotated with
                                       eks.amazonaws.com/role-arn pointing to an IAM role with S3 permissions.
-                                      The operator does NOT create this ServiceAccount — the user must create it externally.
+                                      The operator does NOT create this ServiceAccount; the user must create it externally.
                                     type: string
                                   useEnvCredentials:
+                                    type: boolean
+                                  verifyTLS:
+                                    description: |-
+                                      VerifyTLS is the S3 certificate verification policy used by the
+                                      pgBackRest sidecar. An explicit false sets skip_tls_verify in the
+                                      effective database backup location in topology. At a lower level,
+                                      false replaces a CA set above, and true replaces a false set above
+                                      and keeps a CA.
                                     type: boolean
                                 required:
                                 - bucket
@@ -3078,10 +3303,15 @@ spec:
                                     > 0 && has(self.credentialsSecret) && size(self.credentialsSecret)
                                     > 0)'
                                 - message: serviceAccountName and useEnvCredentials
-                                    are mutually exclusive — IRSA credentials are
-                                    handled automatically
+                                    are mutually exclusive; IRSA credentials are handled
+                                    automatically
                                   rule: '!(has(self.serviceAccountName) && size(self.serviceAccountName)
                                     > 0 && has(self.useEnvCredentials) && self.useEnvCredentials)'
+                                - message: 'ca and verifyTLS: false are mutually exclusive:
+                                    a CA has no effect when the certificate is not
+                                    verified'
+                                  rule: '!(has(self.ca) && has(self.verifyTLS) &&
+                                    !self.verifyTLS)'
                               type:
                                 description: Type is the backup storage backend (filesystem
                                   or s3).
@@ -3220,12 +3450,82 @@ spec:
                                         bucket:
                                           minLength: 1
                                           type: string
+                                        ca:
+                                          description: |-
+                                            CA references a PEM trust bundle for an S3-compatible endpoint.
+                                            The pgBackRest sidecar mounts the bundle at /etc/pgbackrest/s3-ca/ca.crt
+                                            (S3CAFilePath). The effective database backup location records this
+                                            path as ca_file in topology.
+                                            A CA cannot be combined with verifyTLS: false. At a lower level it
+                                            replaces a CA or a verifyTLS: false set above.
+                                          properties:
+                                            configMap:
+                                              description: ConfigMap references a
+                                                key of a ConfigMap.
+                                              properties:
+                                                key:
+                                                  description: Key is the key that
+                                                    holds the PEM bundle. It defaults
+                                                    to ca.crt.
+                                                  maxLength: 253
+                                                  pattern: ^[-._a-zA-Z0-9]+$
+                                                  type: string
+                                                  x-kubernetes-validations:
+                                                  - message: 'must be a key a Secret
+                                                      or ConfigMap can have: not ''.'',
+                                                      and not starting with ''..'''
+                                                    rule: self != '.' && !self.startsWith('..')
+                                                name:
+                                                  description: Name is the name of
+                                                    the Secret or ConfigMap.
+                                                  maxLength: 253
+                                                  minLength: 1
+                                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                                  type: string
+                                              required:
+                                              - name
+                                              type: object
+                                            secret:
+                                              description: Secret references a key
+                                                of a Secret.
+                                              properties:
+                                                key:
+                                                  description: Key is the key that
+                                                    holds the PEM bundle. It defaults
+                                                    to ca.crt.
+                                                  maxLength: 253
+                                                  pattern: ^[-._a-zA-Z0-9]+$
+                                                  type: string
+                                                  x-kubernetes-validations:
+                                                  - message: 'must be a key a Secret
+                                                      or ConfigMap can have: not ''.'',
+                                                      and not starting with ''..'''
+                                                    rule: self != '.' && !self.startsWith('..')
+                                                name:
+                                                  description: Name is the name of
+                                                    the Secret or ConfigMap.
+                                                  maxLength: 253
+                                                  minLength: 1
+                                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                                  type: string
+                                              required:
+                                              - name
+                                              type: object
+                                          type: object
+                                          x-kubernetes-validations:
+                                          - message: exactly one of secret and configMap
+                                              must be set
+                                            rule: has(self.secret) != has(self.configMap)
                                         credentialsSecret:
                                           description: CredentialsSecret is the name
                                             of the Secret containing AWS_ACCESS_KEY_ID
                                             and AWS_SECRET_ACCESS_KEY.
                                           type: string
                                         endpoint:
+                                          description: |-
+                                            Endpoint is an S3-compatible service address: a bare host[:port] (uses TLS)
+                                            or https://host[:port] with an optional trailing slash. Omit for the AWS
+                                            default. Credentials, non-root paths, queries and fragments are not supported.
                                           type: string
                                         keyPrefix:
                                           description: |-
@@ -3245,9 +3545,17 @@ spec:
                                             ServiceAccountName is the name of the ServiceAccount to use for IRSA-based S3 authentication.
                                             The ServiceAccount must exist in the same namespace and be annotated with
                                             eks.amazonaws.com/role-arn pointing to an IAM role with S3 permissions.
-                                            The operator does NOT create this ServiceAccount — the user must create it externally.
+                                            The operator does NOT create this ServiceAccount; the user must create it externally.
                                           type: string
                                         useEnvCredentials:
+                                          type: boolean
+                                        verifyTLS:
+                                          description: |-
+                                            VerifyTLS is the S3 certificate verification policy used by the
+                                            pgBackRest sidecar. An explicit false sets skip_tls_verify in the
+                                            effective database backup location in topology. At a lower level,
+                                            false replaces a CA set above, and true replaces a false set above
+                                            and keeps a CA.
                                           type: boolean
                                       required:
                                       - bucket
@@ -3260,10 +3568,15 @@ spec:
                                           > 0 && has(self.credentialsSecret) && size(self.credentialsSecret)
                                           > 0)'
                                       - message: serviceAccountName and useEnvCredentials
-                                          are mutually exclusive — IRSA credentials
+                                          are mutually exclusive; IRSA credentials
                                           are handled automatically
                                         rule: '!(has(self.serviceAccountName) && size(self.serviceAccountName)
                                           > 0 && has(self.useEnvCredentials) && self.useEnvCredentials)'
+                                      - message: 'ca and verifyTLS: false are mutually
+                                          exclusive: a CA has no effect when the certificate
+                                          is not verified'
+                                        rule: '!(has(self.ca) && has(self.verifyTLS)
+                                          && !self.verifyTLS)'
                                     type:
                                       description: Type is the backup storage backend
                                         (filesystem or s3).
@@ -3301,8 +3614,10 @@ spec:
                                     template.
                                   properties:
                                     initdbArgs:
-                                      description: InitdbArgs overrides the template's
-                                        initdb arguments.
+                                      description: |-
+                                        InitdbArgs overrides the template's initdb arguments.
+                                        Its --wal-segsize also sets the pgBackRest sidecar WAL segment size on every
+                                        reconcile and must not change after initialization.
                                       maxLength: 512
                                       type: string
                                     multiorch:
@@ -5552,6 +5867,74 @@ spec:
                                                 minimum: 1
                                                 type: integer
                                             type: object
+                                          pgbackrestResources:
+                                            description: |-
+                                              PgBackRestResources defines the compute resource requirements of the
+                                              pgBackRest sidecar container. When the field is absent or a bare `{}`,
+                                              a MultigresCluster inherits it from the levels above and otherwise
+                                              defaults it to requests of 100m CPU and 256Mi memory with a 1Gi memory
+                                              limit and no CPU limit. A block with any member set replaces what it
+                                              would inherit as a whole, and one whose members are all empty, such as
+                                              `{limits: {}}`, runs the sidecar with no requests or limits. The
+                                              postgres and multipooler resources follow the same rule.
+                                            properties:
+                                              claims:
+                                                description: |-
+                                                  Claims lists the names of resources, defined in spec.resourceClaims,
+                                                  that are used by this container.
+
+                                                  This field depends on the
+                                                  DynamicResourceAllocation feature gate.
+
+                                                  This field is immutable. It can only be set for containers.
+                                                items:
+                                                  description: ResourceClaim references
+                                                    one entry in PodSpec.ResourceClaims.
+                                                  properties:
+                                                    name:
+                                                      description: |-
+                                                        Name must match the name of one entry in pod.spec.resourceClaims of
+                                                        the Pod where this field is used. It makes that resource available
+                                                        inside a container.
+                                                      type: string
+                                                    request:
+                                                      description: |-
+                                                        Request is the name chosen for a request in the referenced claim.
+                                                        If empty, everything from the claim is made available, otherwise
+                                                        only the result of this request.
+                                                      type: string
+                                                  required:
+                                                  - name
+                                                  type: object
+                                                type: array
+                                                x-kubernetes-list-map-keys:
+                                                - name
+                                                x-kubernetes-list-type: map
+                                              limits:
+                                                additionalProperties:
+                                                  anyOf:
+                                                  - type: integer
+                                                  - type: string
+                                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                                  x-kubernetes-int-or-string: true
+                                                description: |-
+                                                  Limits describes the maximum amount of compute resources allowed.
+                                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                                type: object
+                                              requests:
+                                                additionalProperties:
+                                                  anyOf:
+                                                  - type: integer
+                                                  - type: string
+                                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                                  x-kubernetes-int-or-string: true
+                                                description: |-
+                                                  Requests describes the minimum amount of compute resources required.
+                                                  If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                                                  otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                                type: object
+                                            type: object
                                           postgres:
                                             description: Postgres container configuration.
                                             properties:
@@ -5807,7 +6190,8 @@ spec:
                                         InitdbArgs specifies extra arguments passed to initdb during PostgreSQL
                                         data directory initialization (e.g., "--locale-provider=icu --icu-locale=en_US.UTF-8").
                                         Applied uniformly to all pool pods in this shard.
-                                        Only takes effect when a pod initializes a new data directory.
+                                        Its --wal-segsize also sets the pgBackRest sidecar WAL segment size on every
+                                        reconcile and must not change after initialization.
                                       maxLength: 512
                                       type: string
                                     multiorch:
@@ -8057,6 +8441,74 @@ spec:
                                                 minimum: 1
                                                 type: integer
                                             type: object
+                                          pgbackrestResources:
+                                            description: |-
+                                              PgBackRestResources defines the compute resource requirements of the
+                                              pgBackRest sidecar container. When the field is absent or a bare `{}`,
+                                              a MultigresCluster inherits it from the levels above and otherwise
+                                              defaults it to requests of 100m CPU and 256Mi memory with a 1Gi memory
+                                              limit and no CPU limit. A block with any member set replaces what it
+                                              would inherit as a whole, and one whose members are all empty, such as
+                                              `{limits: {}}`, runs the sidecar with no requests or limits. The
+                                              postgres and multipooler resources follow the same rule.
+                                            properties:
+                                              claims:
+                                                description: |-
+                                                  Claims lists the names of resources, defined in spec.resourceClaims,
+                                                  that are used by this container.
+
+                                                  This field depends on the
+                                                  DynamicResourceAllocation feature gate.
+
+                                                  This field is immutable. It can only be set for containers.
+                                                items:
+                                                  description: ResourceClaim references
+                                                    one entry in PodSpec.ResourceClaims.
+                                                  properties:
+                                                    name:
+                                                      description: |-
+                                                        Name must match the name of one entry in pod.spec.resourceClaims of
+                                                        the Pod where this field is used. It makes that resource available
+                                                        inside a container.
+                                                      type: string
+                                                    request:
+                                                      description: |-
+                                                        Request is the name chosen for a request in the referenced claim.
+                                                        If empty, everything from the claim is made available, otherwise
+                                                        only the result of this request.
+                                                      type: string
+                                                  required:
+                                                  - name
+                                                  type: object
+                                                type: array
+                                                x-kubernetes-list-map-keys:
+                                                - name
+                                                x-kubernetes-list-type: map
+                                              limits:
+                                                additionalProperties:
+                                                  anyOf:
+                                                  - type: integer
+                                                  - type: string
+                                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                                  x-kubernetes-int-or-string: true
+                                                description: |-
+                                                  Limits describes the maximum amount of compute resources allowed.
+                                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                                type: object
+                                              requests:
+                                                additionalProperties:
+                                                  anyOf:
+                                                  - type: integer
+                                                  - type: string
+                                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                                  x-kubernetes-int-or-string: true
+                                                description: |-
+                                                  Requests describes the minimum amount of compute resources required.
+                                                  If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                                                  otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                                type: object
+                                            type: object
                                           postgres:
                                             description: Postgres container configuration.
                                             properties:
@@ -9955,6 +10407,12 @@ spec:
                     type: string
                   multipooler:
                     description: ImageRef is a container image reference.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  pgbackrestd:
+                    description: PgBackRestd pins the sidecar image. If unset it follows
+                      the effective multipooler.
                     maxLength: 512
                     minLength: 1
                     type: string
@@ -12649,6 +13107,13 @@ spec:
                         maxLength: 512
                         minLength: 1
                         type: string
+                      pgbackrestd:
+                        description: |-
+                          PgBackRestd is the sidecar image in the effective set. The default
+                          revision tracks the multipooler image, not a separate sidecar image.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
                       postgres:
                         description: ImageRef is a container image reference.
                         maxLength: 512
@@ -12686,6 +13151,13 @@ spec:
                         type: string
                       multipooler:
                         description: ImageRef is a container image reference.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                      pgbackrestd:
+                        description: |-
+                          PgBackRestd is the sidecar image in the effective set. The default
+                          revision tracks the multipooler image, not a separate sidecar image.
                         maxLength: 512
                         minLength: 1
                         type: string
@@ -12729,6 +13201,13 @@ spec:
                         type: string
                       multipooler:
                         description: ImageRef is a container image reference.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                      pgbackrestd:
+                        description: |-
+                          PgBackRestd is the sidecar image in the effective set. The default
+                          revision tracks the multipooler image, not a separate sidecar image.
                         maxLength: 512
                         minLength: 1
                         type: string

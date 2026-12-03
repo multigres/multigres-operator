@@ -99,9 +99,7 @@ func BuildLitePod(
 			TerminationGracePeriodSeconds: ptr.To(defaultTerminationGracePeriod),
 			// pgctld is the native sidecar so it outlives minigres on pod
 			// termination, as it outlives multipooler in a pool pod.
-			InitContainers: []corev1.Container{
-				buildPgctldSidecar(shard, poolSpec),
-			},
+			InitContainers: buildPoolInitContainers(shard, poolSpec),
 			Containers: []corev1.Container{
 				buildLiteContainer(shard, poolSpec, poolName, cellName, serviceID),
 				buildPostgresExporterContainer(shard),
@@ -113,11 +111,7 @@ func BuildLitePod(
 		},
 	}
 
-	if shard.Spec.Backup != nil &&
-		shard.Spec.Backup.S3 != nil &&
-		shard.Spec.Backup.S3.ServiceAccountName != "" {
-		pod.Spec.ServiceAccountName = shard.Spec.Backup.S3.ServiceAccountName
-	}
+	applyPgBackRestPodSpec(shard, pod)
 
 	pod.Annotations[metadata.AnnotationSpecHash] = ComputeSpecHash(pod)
 

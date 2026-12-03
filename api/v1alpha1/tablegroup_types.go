@@ -88,6 +88,13 @@ type TableGroupSpec struct {
 	// +optional
 	Backup *BackupConfig `json:"backup,omitempty"`
 
+	// SidecarBackupLocation is the database-level backup configuration used
+	// as the source for the topology record. Tablegroup overrides do not
+	// apply. The database backup location carries ca_file and skip_tls_verify
+	// into topology. The pgBackRest sidecar mounts a configured CA at S3CAFilePath.
+	// +optional
+	SidecarBackupLocation *BackupConfig `json:"sidecarBackupLocation,omitempty"`
+
 	// CellTopologyLabels maps cell names to their topology nodeSelector labels.
 	// Propagated from the cluster's cell configs.
 	// +optional
@@ -146,6 +153,8 @@ type ShardResolvedSpec struct {
 	GatewayClusterViews *GatewayClusterViewsConfig `json:"gatewayClusterViews,omitempty"`
 
 	// InitdbArgs is the resolved initdb arguments for this shard.
+	// Its --wal-segsize also sets the pgBackRest sidecar WAL segment size on every
+	// reconcile and must not change after initialization.
 	// +optional
 	InitdbArgs InitdbArgs `json:"initdbArgs,omitempty"`
 

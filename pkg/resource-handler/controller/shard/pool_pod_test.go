@@ -165,16 +165,16 @@ func TestBuildPoolPod_Containers(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(pod.Spec.InitContainers) != 1 {
+	if len(pod.Spec.InitContainers) != 2 {
 		t.Fatalf(
-			"expected 1 init container (pgctld sidecar), got %d",
+			"expected 2 init containers (pgbackrest and postgres), got %d",
 			len(pod.Spec.InitContainers),
 		)
 	}
-	if pod.Spec.InitContainers[0].Name != "postgres" {
+	if pod.Spec.InitContainers[1].Name != "postgres" {
 		t.Errorf(
 			"init container name = %q, want %q",
-			pod.Spec.InitContainers[0].Name,
+			pod.Spec.InitContainers[1].Name,
 			"postgres",
 		)
 	}
@@ -237,7 +237,7 @@ func TestBuildPoolPod_Volumes(t *testing.T) {
 
 func TestBuildPoolPod_UsesShardWideBackupPVC(t *testing.T) {
 	shard := newTestShard()
-	shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
+	shard.Spec.SidecarBackupLocation = &multigresv1alpha1.BackupConfig{
 		Type:       multigresv1alpha1.BackupTypeFilesystem,
 		Filesystem: &multigresv1alpha1.FilesystemBackupConfig{},
 	}
@@ -295,7 +295,7 @@ func TestBuildPoolPod_PostgresPasswordFile(t *testing.T) {
 		t.Errorf("postgres password defaultMode = %v, want 0444", passwordVolume.Secret.DefaultMode)
 	}
 
-	postgres := pod.Spec.InitContainers[0]
+	postgres := pod.Spec.InitContainers[1]
 	multipooler := pod.Spec.Containers[0]
 	for name, c := range map[string]corev1.Container{
 		"postgres":    postgres,
@@ -406,7 +406,7 @@ func TestBuildPoolPod_PostgresInitSecretsRef(t *testing.T) {
 		)
 	}
 
-	postgres := pod.Spec.InitContainers[0]
+	postgres := pod.Spec.InitContainers[1]
 	assertEnvVarValue(t, postgres.Env, "POSTGRES_INIT_SECRETS_FILE", PostgresInitSecretsFilePath)
 	assertReadOnlyVolumeMount(
 		t,
@@ -462,12 +462,8 @@ func TestBuildPoolPod_SecurityContext(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if pod.Spec.SecurityContext != nil {
-		t.Errorf(
-			"pod security context = %v, want nil when fsGroup is not configured",
-			pod.Spec.SecurityContext,
-		)
-	}
+	require.NotNil(t, pod.Spec.SecurityContext)
+	require.Equal(t, new(DefaultPostgresGID), pod.Spec.SecurityContext.FSGroup)
 
 	if pod.Spec.TerminationGracePeriodSeconds == nil ||
 		*pod.Spec.TerminationGracePeriodSeconds != 30 {
@@ -499,9 +495,9 @@ func TestBuildPoolPod_FSGroupDoesNotOverrideContainerRuntimeIdentity(t *testing.
 		assertPoolPodFSGroup(t, pod, 2000)
 		assertContainerIdentity(
 			t,
-			pod.Spec.InitContainers[0],
+			pod.Spec.InitContainers[1],
 			ptr.To(DefaultPostgresUID),
-			ptr.To(DefaultPostgresGID),
+			new(DefaultPostgresGID),
 		)
 		assertContainerIdentity(
 			t,
@@ -529,9 +525,9 @@ func TestBuildPoolPod_FSGroupDoesNotOverrideContainerRuntimeIdentity(t *testing.
 		assertPoolPodFSGroup(t, pod, 2000)
 		assertContainerIdentity(
 			t,
-			pod.Spec.InitContainers[0],
+			pod.Spec.InitContainers[1],
 			ptr.To(DefaultPostgresUID),
-			ptr.To(DefaultPostgresGID),
+			new(DefaultPostgresGID),
 		)
 		assertContainerIdentity(
 			t,
@@ -566,7 +562,7 @@ func TestBuildPoolPod_FSGroupDoesNotOverrideContainerRuntimeIdentity(t *testing.
 		assertPoolPodFSGroup(t, pod, 2000)
 		assertContainerIdentity(
 			t,
-			pod.Spec.InitContainers[0],
+			pod.Spec.InitContainers[1],
 			ptr.To(int64(1000)),
 			ptr.To(int64(1001)),
 		)
@@ -600,7 +596,7 @@ func TestBuildPoolPod_FSGroupDoesNotOverrideContainerRuntimeIdentity(t *testing.
 		assertPoolPodFSGroup(t, pod, 2000)
 		assertContainerIdentity(
 			t,
-			pod.Spec.InitContainers[0],
+			pod.Spec.InitContainers[1],
 			ptr.To(int64(1000)),
 			ptr.To(int64(1001)),
 		)
@@ -725,7 +721,7 @@ func TestComputeSpecHash_ChangesOnPostgresPasswordFileSpec(t *testing.T) {
 
 	t.Run("pgctld env", func(t *testing.T) {
 		oldPod := pod.DeepCopy()
-		useLegacyPasswordEnv(&oldPod.Spec.InitContainers[0])
+		useLegacyPasswordEnv(&oldPod.Spec.InitContainers[1])
 		if got := ComputeSpecHash(oldPod); got == wantHash {
 			t.Error("spec hash should differ when pgctld password env changes")
 		}
@@ -996,6 +992,7 @@ func TestBuildPoolPod_ServiceAccountName(t *testing.T) {
 				ServiceAccountName: "multigres-backup",
 			},
 		}
+		shard.Spec.SidecarBackupLocation = shard.Spec.Backup.DeepCopy()
 		pod, err := BuildPoolPod(shard, "main", "z1", newTestPoolSpec(), 0, testScheme())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1021,7 +1018,7 @@ func TestBuildPoolPod_ServiceAccountName(t *testing.T) {
 
 	t.Run("empty when S3 has no serviceAccountName", func(t *testing.T) {
 		shard := newTestShard()
-		shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
+		shard.Spec.SidecarBackupLocation = &multigresv1alpha1.BackupConfig{
 			Type: multigresv1alpha1.BackupTypeS3,
 			S3: &multigresv1alpha1.S3BackupConfig{
 				Bucket: "my-bucket",
@@ -1039,7 +1036,7 @@ func TestBuildPoolPod_ServiceAccountName(t *testing.T) {
 
 	t.Run("empty when backup is filesystem type", func(t *testing.T) {
 		shard := newTestShard()
-		shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
+		shard.Spec.SidecarBackupLocation = &multigresv1alpha1.BackupConfig{
 			Type: multigresv1alpha1.BackupTypeFilesystem,
 		}
 		pod, err := BuildPoolPod(shard, "main", "z1", newTestPoolSpec(), 0, testScheme())
@@ -1054,25 +1051,23 @@ func TestBuildPoolPod_ServiceAccountName(t *testing.T) {
 
 func TestComputeSpecHash_ChangesOnServiceAccountName(t *testing.T) {
 	shard := newTestShard()
-	pod1, _ := BuildPoolPod(shard, "main", "z1", newTestPoolSpec(), 0, testScheme())
-
-	shardWithSA := newTestShard()
-	shardWithSA.Spec.Backup = &multigresv1alpha1.BackupConfig{
+	shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
 		Type: multigresv1alpha1.BackupTypeS3,
 		S3: &multigresv1alpha1.S3BackupConfig{
 			Bucket:             "my-bucket",
 			Region:             "us-east-1",
-			ServiceAccountName: "multigres-backup",
+			ServiceAccountName: "backup-a",
 		},
 	}
-	pod2, _ := BuildPoolPod(shardWithSA, "main", "z1", newTestPoolSpec(), 0, testScheme())
+	shard.Spec.SidecarBackupLocation = shard.Spec.Backup.DeepCopy()
+	pod1, err := BuildPoolPod(shard, "main", "z1", newTestPoolSpec(), 0, testScheme())
+	require.NoError(t, err)
 
-	hash1 := ComputeSpecHash(pod1)
-	hash2 := ComputeSpecHash(pod2)
-
-	if hash1 == hash2 {
-		t.Error("spec hash should differ when ServiceAccountName is added")
-	}
+	// Change the identity without changing the repository or credential mode.
+	shard.Spec.Backup.S3.ServiceAccountName = "backup-b"
+	pod2, err := BuildPoolPod(shard, "main", "z1", newTestPoolSpec(), 0, testScheme())
+	require.NoError(t, err)
+	require.NotEqual(t, ComputeSpecHash(pod1), ComputeSpecHash(pod2))
 }
 
 func TestComputeSpecHash_Deterministic(t *testing.T) {

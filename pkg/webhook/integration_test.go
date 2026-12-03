@@ -13,16 +13,22 @@ import (
 	"testing"
 	"time"
 
-	admissionv1 "k8s.io/api/admissionregistration/v1"
+	"github.com/multigres/multigres/go/common/topoclient"
+	"github.com/multigres/multigres/go/common/topoclient/memorytopo"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/scale/scheme"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/cluster-handler/controller/multigrescluster"
 	"github.com/multigres/multigres-operator/pkg/resolver"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 	multigreswebhook "github.com/multigres/multigres-operator/pkg/webhook"
@@ -67,8 +74,8 @@ func runTests(m *testing.M) int {
 	s := runtime.NewScheme()
 	_ = scheme.AddToScheme(s)
 	_ = multigresv1alpha1.AddToScheme(s)
-	_ = admissionv1.AddToScheme(s)
 	_ = appsv1.AddToScheme(s)
+	_ = networkingv1.AddToScheme(s)
 	_ = corev1.AddToScheme(s)
 	_ = rbacv1.AddToScheme(s)
 	_ = storagev1.AddToScheme(s)
@@ -876,4 +883,83 @@ func TestWebhook_StorageClassValidation(t *testing.T) {
 			t.Fatalf("Failed to restore SC: %v", err)
 		}
 	})
+}
+
+func TestLegacyBackupEndpointReconcileAndDeletion(t *testing.T) {
+	ctx := t.Context()
+	const name = "legacy-http-backup"
+	const endpoint = "http://private.invalid:9000"
+	cluster := &multigresv1alpha1.MultigresCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace,
+			Finalizers: []string{multigresv1alpha1.FinalizerClusterCleanup}},
+		Spec: multigresv1alpha1.MultigresClusterSpec{
+			Cells: []multigresv1alpha1.CellConfig{{Name: "zone-a", ZoneID: "use1-az1"}},
+			GlobalTopoServer: &multigresv1alpha1.GlobalTopoServerSpec{
+				External: &multigresv1alpha1.ExternalTopoServerSpec{Endpoints: []multigresv1alpha1.EndpointUrl{"http://topo:2379"}},
+			},
+			Backup: &multigresv1alpha1.BackupConfig{Type: "s3", S3: &multigresv1alpha1.S3BackupConfig{
+				Endpoint: endpoint, Bucket: "backup", Region: "local", UseEnvCredentials: true,
+			}},
+		},
+	}
+	setTestPostgresPasswordSecretRef(cluster)
+	require.NoError(t, k8sClient.Create(ctx, cluster))
+	operatorCfg := rest.CopyConfig(TestCfg)
+	operatorCfg.Impersonate = rest.ImpersonationConfig{
+		UserName: "system:serviceaccount:" + testNamespace + ":multigres-operator", Groups: []string{"system:masters"},
+	}
+	operator, err := client.New(operatorCfg, client.Options{Scheme: k8sClient.Scheme()})
+	require.NoError(t, err)
+	store, factory := memorytopo.NewServerAndFactory(ctx, "zone-a")
+	defer store.Close()
+	recorder := record.NewFakeRecorder(100)
+	r := &multigrescluster.MultigresClusterReconciler{Client: operator, Scheme: operator.Scheme(), Recorder: recorder,
+		CreateTopoStore: func(multigresv1alpha1.GlobalTopoServerRef) (topoclient.Store, error) {
+			return topoclient.NewWithFactory(factory, "", []string{""}, topoclient.NewDefaultTopoConfig()), nil
+		},
+	}
+	key := client.ObjectKeyFromObject(cluster)
+	_, reconcileErr := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	t.Run("non-backup reconcile", func(t *testing.T) {
+		require.NoError(t, reconcileErr)
+		require.NoError(t, k8sClient.Get(ctx, key, cluster))
+		require.Equal(t, cluster.Generation, cluster.Status.ObservedGeneration)
+		condition := meta.FindStatusCondition(cluster.Status.Conditions, multigresv1alpha1.ConditionTerminalError)
+		require.NotNil(t, condition)
+		require.Equal(t, "InvalidBackupLocation", condition.Reason)
+		require.Equal(t, metav1.ConditionTrue, condition.Status)
+		require.Contains(t, condition.Message, "s3 endpoint")
+		require.NotContains(t, condition.Message, endpoint)
+		require.Contains(t, drainEventText(recorder.Events), "Warning ConfigError "+condition.Message)
+		groups := &multigresv1alpha1.TableGroupList{}
+		require.NoError(t, k8sClient.List(ctx, groups, client.InNamespace(testNamespace),
+			client.MatchingLabels{metadata.LabelMultigresCluster: name}))
+		require.NotEmpty(t, groups.Items)
+		db, err := store.GetDatabase(ctx, "postgres")
+		require.NoError(t, err)
+		require.Equal(t, endpoint, db.GetBackupLocation().GetS3().GetEndpoint())
+	})
+	t.Run("finalizer removal", func(t *testing.T) {
+		require.NoError(t, k8sClient.Get(ctx, key, cluster))
+		require.Contains(t, cluster.Finalizers, multigresv1alpha1.FinalizerClusterCleanup)
+		require.NoError(t, k8sClient.Delete(ctx, cluster))
+		for range 3 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			require.NoError(t, err)
+		}
+		require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, cluster)))
+	})
+}
+
+func drainEventText(events <-chan string) string {
+	var text strings.Builder
+	for {
+		select {
+		case event := <-events:
+			text.WriteString(event)
+			text.WriteByte('\n')
+		default:
+			return text.String()
+		}
+	}
 }

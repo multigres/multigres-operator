@@ -254,7 +254,7 @@ func TestShardReconciler_Reconcile(t *testing.T) {
 				Spec: multigresv1alpha1.ShardSpec{
 					DatabaseName:   "testdb",
 					TableGroupName: "default",
-					Backup: &multigresv1alpha1.BackupConfig{
+					SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 						Type:       multigresv1alpha1.BackupTypeFilesystem,
 						Filesystem: &multigresv1alpha1.FilesystemBackupConfig{},
 					},
@@ -824,7 +824,7 @@ func TestShardReconciler_Reconcile(t *testing.T) {
 				Spec: multigresv1alpha1.ShardSpec{
 					DatabaseName:   "testdb",
 					TableGroupName: "default",
-					Backup: &multigresv1alpha1.BackupConfig{
+					SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 						Type:       multigresv1alpha1.BackupTypeFilesystem,
 						Filesystem: &multigresv1alpha1.FilesystemBackupConfig{},
 					},

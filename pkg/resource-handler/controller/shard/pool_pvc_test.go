@@ -219,7 +219,7 @@ func TestBuildPoolDataPVC_NoOwnerRefWithRetainPolicy(t *testing.T) {
 
 func TestBuildSharedBackupPVC_OwnerRefWithDeletePolicy(t *testing.T) {
 	shard := newTestShard()
-	shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
+	shard.Spec.SidecarBackupLocation = &multigresv1alpha1.BackupConfig{
 		Type: multigresv1alpha1.BackupTypeFilesystem,
 		Filesystem: &multigresv1alpha1.FilesystemBackupConfig{
 			Storage: multigresv1alpha1.StorageSpec{Size: "5Gi"},
@@ -246,7 +246,7 @@ func TestBuildSharedBackupPVC_OwnerRefWithDeletePolicy(t *testing.T) {
 
 func TestBuildSharedBackupPVC_NoOwnerRefWithRetainPolicy(t *testing.T) {
 	shard := newTestShard()
-	shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
+	shard.Spec.SidecarBackupLocation = &multigresv1alpha1.BackupConfig{
 		Type: multigresv1alpha1.BackupTypeFilesystem,
 		Filesystem: &multigresv1alpha1.FilesystemBackupConfig{
 			Storage: multigresv1alpha1.StorageSpec{Size: "5Gi"},

@@ -18,6 +18,9 @@ import (
 func newTestLiteShard() *multigresv1alpha1.Shard {
 	shard := newTestShard()
 	shard.Spec.Mode = multigresv1alpha1.ModeLite
+	shard.Spec.SidecarBackupLocation = &multigresv1alpha1.BackupConfig{
+		Type: multigresv1alpha1.BackupTypeFilesystem,
+	}
 	shard.Spec.Images.Multipooler = "multigres:test"
 	shard.Spec.GlobalTopoServer = multigresv1alpha1.GlobalTopoServerRef{
 		Address:  "global-topo:2379",
@@ -39,13 +42,14 @@ func TestBuildLiteContainer_Args(t *testing.T) {
 		"--topo-global-root=/multigres/default/test-cluster/global",
 		"--cell=z1",
 		"--database=postgres",
-		"--table-group=default",
-		"--shard=0-inf",
 		"--service-id=p-test",
 		"--pgctld-addr=localhost:15470",
+		pgbackrestControlSocketArg(),
 		"--postgres-unrecoverable-timeout=0",
 		"--log-level=info",
 		"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+		"--table-group=default",
+		"--shard=0-inf",
 	}
 	hostname := "--hostname=$(POD_IP)"
 
@@ -77,34 +81,6 @@ func TestBuildLiteContainer_Args(t *testing.T) {
 				s.Spec.GatewayClusterViews = &multigresv1alpha1.GatewayClusterViewsConfig{}
 			},
 			want: append(slices.Clone(base), hostname),
-		},
-		"backup configured": {
-			mutate: func(s *multigresv1alpha1.Shard) {
-				s.Spec.Backup = &multigresv1alpha1.BackupConfig{
-					Type: multigresv1alpha1.BackupTypeFilesystem,
-				}
-			},
-			want: append(slices.Clone(base),
-				"--pgbackrest-cert-file="+PgBackRestCertMountPath+"/pgbackrest.crt",
-				"--pgbackrest-key-file="+PgBackRestCertMountPath+"/pgbackrest.key",
-				"--pgbackrest-ca-file="+PgBackRestCertMountPath+"/ca.crt",
-				hostname,
-			),
-		},
-		"backup encryption configured": {
-			mutate: func(s *multigresv1alpha1.Shard) {
-				s.Spec.Backup = &multigresv1alpha1.BackupConfig{
-					Type:       multigresv1alpha1.BackupTypeFilesystem,
-					Encryption: &multigresv1alpha1.BackupEncryptionConfig{SecretName: "cipher"},
-				}
-			},
-			want: append(slices.Clone(base),
-				"--pgbackrest-cert-file="+PgBackRestCertMountPath+"/pgbackrest.crt",
-				"--pgbackrest-key-file="+PgBackRestCertMountPath+"/pgbackrest.key",
-				"--pgbackrest-ca-file="+PgBackRestCertMountPath+"/ca.crt",
-				"--pgbackrest-cipher-key-file="+PgBackRestCipherKeyFilePath,
-				hostname,
-			),
 		},
 		"internal TLS enabled": {
 			mutate: func(s *multigresv1alpha1.Shard) {
@@ -217,6 +193,7 @@ func TestBuildLitePod(t *testing.T) {
 			ServiceAccountName: "backup-sa",
 		},
 	}
+	shard.Spec.SidecarBackupLocation = shard.Spec.Backup.DeepCopy()
 	pool := newTestPoolSpec()
 
 	pod, err := BuildLitePod(shard, "main", "z1", pool, testScheme())
@@ -260,10 +237,13 @@ func TestBuildLitePod(t *testing.T) {
 		t.Errorf("shared volumes mismatch (-want +got):\n%s", diff)
 	}
 
-	if len(pod.Spec.InitContainers) != 1 {
-		t.Fatalf("init containers = %d, want the pgctld sidecar", len(pod.Spec.InitContainers))
+	if len(pod.Spec.InitContainers) != 2 {
+		t.Fatalf(
+			"init containers = %d, want pgbackrest and pgctld sidecars",
+			len(pod.Spec.InitContainers),
+		)
 	}
-	pgctld := pod.Spec.InitContainers[0]
+	pgctld := pod.Spec.InitContainers[1]
 	if diff := cmp.Diff(buildPgctldSidecar(shard, pool), pgctld); diff != "" {
 		t.Errorf("pgctld sidecar mismatch (-want +got):\n%s", diff)
 	}
@@ -459,57 +439,18 @@ func TestPublicTLSChangesOnlyLitePod(t *testing.T) {
 	}
 }
 
-func TestBuildLitePod_WithoutPublicTLSOnlyChangesRecoveryPolicy(t *testing.T) {
-	// These hashes were captured from 74f2e3db before applying Lite public TLS
-	// support, including its image defaults and internal mTLS flags. Keep them
-	// fixed. The recovery timeout override intentionally changes every Lite pod;
-	// remove only that flag to prove public TLS still introduces no other changes.
-	for _, tc := range []struct {
-		name        string
-		internalTLS *multigresv1alpha1.InternalTLSConfig
-		wantHashes  [2]string
-	}{
-		{name: "internal TLS unset", wantHashes: [2]string{"44ae2567", "0d774fb9"}},
-		{
-			name:        "internal TLS disabled",
-			internalTLS: &multigresv1alpha1.InternalTLSConfig{Enabled: ptr.To(false)},
-			wantHashes:  [2]string{"44ae2567", "0d774fb9"},
-		},
-		{
-			name:        "internal TLS enabled",
-			internalTLS: &multigresv1alpha1.InternalTLSConfig{Enabled: ptr.To(true)},
-			wantHashes:  [2]string{"19997ed5", "593f9023"},
-		},
-	} {
-		for i, variant := range []string{"plain", "backup and topology TLS"} {
-			t.Run(tc.name+"/"+variant, func(t *testing.T) {
-				shard := newTestLiteShard()
-				// Pin the baseline image so runtime promotions do not change this fixture.
-				shard.Spec.Images.Postgres = "ghcr.io/multigres/pgctld@sha256:0d575779d24c1f840123658c8c78bdd1e33e511b1e4fedd4fd4ba76fe2f4e5fc"
-				shard.Spec.InternalTLS = tc.internalTLS
-				pool := newTestPoolSpec()
-				if i == 1 {
-					shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
-						Type: multigresv1alpha1.BackupTypeFilesystem,
-					}
-					shard.Spec.GlobalTopoServer.ClientCertSecret = "topo-client"
-					shard.Spec.GlobalTopoServer.CASecret = "topo-ca"
-					pool.FSGroup = ptr.To(int64(999))
-				}
-				require.Empty(t, shard.Spec.CertCommonName)
-				pod, err := BuildLitePod(shard, "main", "z1", pool, testScheme())
-				require.NoError(t, err)
-				require.Equal(t, ComputeSpecHash(pod), pod.Annotations[metadata.AnnotationSpecHash])
-				require.NotEqual(t, tc.wantHashes[i], ComputeSpecHash(pod))
-				args := pod.Spec.Containers[0].Args
-				require.Contains(t, args, "--postgres-unrecoverable-timeout=0")
-				pod.Spec.Containers[0].Args = slices.DeleteFunc(args, func(arg string) bool {
-					return arg == "--postgres-unrecoverable-timeout=0"
-				})
-				require.Equal(t, tc.wantHashes[i], ComputeSpecHash(pod))
-			})
-		}
-	}
+func TestBuildLitePod_RecoveryPolicyParticipatesInSpecHash(t *testing.T) {
+	shard := newTestLiteShard()
+	pod, err := BuildLitePod(shard, "main", "z1", newTestPoolSpec(), testScheme())
+	require.NoError(t, err)
+	before := pod.Annotations[metadata.AnnotationSpecHash]
+	require.Equal(t, ComputeSpecHash(pod), before)
+	args := pod.Spec.Containers[0].Args
+	require.Contains(t, args, "--postgres-unrecoverable-timeout=0")
+	pod.Spec.Containers[0].Args = slices.DeleteFunc(args, func(arg string) bool {
+		return arg == "--postgres-unrecoverable-timeout=0"
+	})
+	require.NotEqual(t, before, ComputeSpecHash(pod))
 }
 
 func TestPostgresQuarantineDisabledOnlyInLite(t *testing.T) {
