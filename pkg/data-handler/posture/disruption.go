@@ -218,7 +218,7 @@ func ObserveDisruption(
 	for _, p := range others {
 		position := p.resp.GetConsensusStatus().GetCurrentPosition().GetPosition()
 		if position.GetProposal() != nil ||
-			consensus.CompareRulePosition(position, leaderPosition) >= 0 {
+			consensus.CompareAuthority(position, leaderPosition) >= 0 {
 			return nil, fmt.Errorf("primary observations disagree")
 		}
 		o.stalePrimaries[p.name] = true
@@ -307,7 +307,7 @@ func (o *DisruptionObservation) Check(
 	}
 	if targetStatus := observed[topoclient.ClusterIDString(target)]; targetStatus != nil {
 		position := targetStatus.GetConsensusStatus().GetCurrentPosition().GetPosition()
-		comparison := consensus.CompareRulePosition(
+		comparison := consensus.CompareAuthority(
 			position,
 			&clustermetadatapb.RulePosition{Decision: rule},
 		)
