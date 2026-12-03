@@ -158,16 +158,78 @@ test('report and promotion have separate permissions and only promotion writes h
 });
 
 
-test('distributed and Minigres smoke tests keep their existing promotion gate', () => {
+const qualificationSuites = [
+  { suite: 'shared', mode: 'shared', 'test-spec': '' },
+  { suite: 'minigres', mode: 'dedicated', 'test-spec': 'minigres' },
+  {
+    suite: 'postgresproxy', mode: 'dedicated', 'test-spec': 'postgresproxy',
+    'qualification-test': 'TestPostgresProxy',
+  },
+];
+
+async function selectSuites(t, diagnostic, status = 200) {
+  const context = { repo: { owner: 'multigres', repo: 'multigres-operator' } };
+  const operatorSha = 'c'.repeat(40);
+  const original = { DIAGNOSTIC: process.env.DIAGNOSTIC, OPERATOR_SHA: process.env.OPERATOR_SHA };
+  process.env.DIAGNOSTIC = String(diagnostic);
+  process.env.OPERATOR_SHA = operatorSha;
+  t.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const github = { rest: { repos: { getContent: async (request) => {
+    assert.ok(diagnostic, 'promotion must require the full suite without probing for it');
+    assert.deepEqual(request, {
+      ...context.repo,
+      path: 'test/e2e/dedicated/postgresproxy',
+      ref: operatorSha,
+    });
+    if (status !== 200) throw Object.assign(new Error('operator contents check failed'), { status });
+  } } } };
+  const outputs = {};
+  const core = { info: () => {}, setOutput: (name, value) => { outputs[name] = value; } };
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  await new AsyncFunction('github', 'context', 'core', step('Select compatibility suites', 'script', 10))(
+    github, context, core,
+  );
+  return outputs.matrix;
+}
+
+test('scheduled and promoting canaries require the PostgreSQL proxy suite', async (t) => {
+  assert.deepEqual(await selectSuites(t, false), { include: qualificationSuites });
+  const promotion = workflow.split('\n  promote:\n')[1];
+  assert.match(promotion, /needs\.e2e\.result == 'success'/);
+  assert.match(workflow, /DIAGNOSTIC: \$\{\{ github\.event_name == 'workflow_dispatch' && !inputs\.promote \}\}/);
+});
+
+test('proxy qualification uses the same frozen operator and runtime images as the canary', () => {
   const e2e = workflow.split('\n  e2e:\n')[1].split('\n  dynamic-tablegroups:\n')[0];
   assert.match(e2e, /fail-fast: false/);
-  assert.match(e2e, /suite: shared\n            mode: shared/);
-  assert.match(e2e, /suite: minigres\n            mode: dedicated\n            test-spec: minigres/);
+  assert.ok(e2e.includes('matrix: ${{ fromJSON(needs.resolve.outputs.e2e-matrix) }}'));
   assert.ok(e2e.includes('ref: ${{ needs.resolve.outputs.operator-sha }}'));
   assert.ok(e2e.includes('mode: ${{ matrix.mode }}'));
   assert.ok(e2e.includes('test-spec: ${{ matrix.test-spec }}'));
-  assert.ok(e2e.includes('multipooler-image: ${{ needs.preflight.outputs.multigres-image }}'));
-  assert.ok(e2e.includes('postgres-image: ${{ needs.preflight.outputs.pgctld-image }}'));
+  assert.ok(e2e.includes('qualification-test: ${{ matrix.qualification-test || \'\' }}'));
+  for (const [component, image] of Object.entries({
+    postgres: 'pgctld', multiadmin: 'multigres', 'multiadmin-web': 'multiadmin-web',
+    multiorch: 'multigres', multipooler: 'multigres', multigateway: 'multigres',
+  })) {
+    assert.ok(e2e.includes(`${component}-image: \${{ needs.preflight.outputs.${image}-image }}`));
+  }
+});
+
+test('diagnostic runs include the proxy suite when the selected operator has it', async (t) => {
+  assert.deepEqual(await selectSuites(t, true), { include: qualificationSuites });
+});
+
+test('diagnostic runs on older operator revisions retain the existing suites', async (t) => {
+  assert.deepEqual(await selectSuites(t, true, 404), { include: qualificationSuites.slice(0, 2) });
+});
+
+test('a failed diagnostic contents request cannot silently skip the proxy suite', async (t) => {
+  await assert.rejects(selectSuites(t, true, 503), { status: 503 });
 });
 
 test('dynamic tablegroup qualification tests the frozen pair independently of promotion', () => {
