@@ -137,6 +137,7 @@ type GatewayClusterViewsConfig struct {
 // CellSpec defines the desired state of Cell.
 // +kubebuilder:validation:XValidation:rule="!(has(self.zoneId) && has(self.region))",message="cannot specify both 'zoneId' and 'region'"
 // +kubebuilder:validation:XValidation:rule="has(self.zoneId) || has(self.region)",message="at least one of 'zoneId' or 'region' must be specified"
+// +kubebuilder:validation:XValidation:rule="!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload) || !self.postgresProxy.tlsOffload || (has(self.certCommonName) && size(self.certCommonName) > 0)",message="postgresProxy.tlsOffload requires certCommonName"
 type CellSpec struct {
 	// Name is the logical name of the cell.
 	Name CellName `json:"name"`

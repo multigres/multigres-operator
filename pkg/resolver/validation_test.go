@@ -15,6 +15,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+func TestValidateTrustedProxyCIDRs(t *testing.T) {
+	t.Parallel()
+
+	if err := validateTrustedProxyCIDRs([]string{"192.0.2.10/32", "2001:db8::/32"}); err != nil {
+		t.Fatalf("valid proxy CIDRs rejected: %v", err)
+	}
+	err := validateTrustedProxyCIDRs([]string{
+		"10.0.0.1", "10.0.0.1/8", "fd00::/129", "10.0.0.0/8",
+	})
+	for _, want := range []string{
+		`trustedCIDRs[0]: Invalid value: "10.0.0.1"`,
+		`trustedCIDRs[2]: Invalid value: "fd00::/129"`,
+		`trustedCIDRs[3]: Invalid value: "10.0.0.0/8": same network as trustedCIDRs[1]`,
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("expected %q in error, got %v", want, err)
+		}
+	}
+}
+
 // TestResolver_ValidateClusterIntegrity verifies checking template existence.
 func TestResolver_ValidateClusterIntegrity(t *testing.T) {
 	t.Parallel()
@@ -1609,7 +1629,7 @@ func TestResolver_ValidateClusterLogic(t *testing.T) {
 					}},
 				},
 			},
-			wantErr: `postgresProxy.trustedCIDRs contains invalid CIDR: "10.0.0.1"`,
+			wantErr: `spec.postgresProxy.trustedCIDRs[1]: Invalid value: "10.0.0.1"`,
 		},
 		"External Admin Web Enabled Without ExternalIPs Warning": {
 			cluster: &multigresv1alpha1.MultigresCluster{

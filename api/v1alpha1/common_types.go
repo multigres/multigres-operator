@@ -200,6 +200,7 @@ func (c *TopoTLSConfig) IsEnabled() bool {
 // connections that arrive through a proxy sending PROXY protocol v2 headers.
 // Multigateway reads such a header whether or not this block is set. The
 // fields restrict which peers may send one and what a trusted header permits.
+// +kubebuilder:validation:XValidation:rule="!has(self.tlsOffload) || !self.tlsOffload || (has(self.trustedCIDRs) && size(self.trustedCIDRs) > 0)",message="postgresProxy.tlsOffload requires at least one trustedCIDRs entry"
 type PostgresProxyConfig struct {
 	// TLSOffload lets multigateway accept a TLS handshake without the
 	// "postgresql" ALPN protocol after a PROXY v2 header that supplies a
@@ -215,9 +216,12 @@ type PostgresProxyConfig struct {
 	// (--pg-trusted-proxy-cidrs), in CIDR notation. At least one entry is
 	// required when tlsOffload is enabled. Otherwise, an empty list leaves
 	// header acceptance to the runtime default, which trusts any TCP peer.
+	// Write IPv4 octets and prefix lengths without leading zeros.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Format=cidr
+	// +kubebuilder:validation:items:Pattern=`^([0-9A-Fa-f:]+|([0-9A-Fa-f:]*:)?(0|[1-9][0-9]{0,2})([.](0|[1-9][0-9]{0,2})){3})/(0|[1-9][0-9]{0,2})$`
 	TrustedCIDRs []string `json:"trustedCIDRs,omitempty"`
 }
 

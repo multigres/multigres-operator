@@ -36,6 +36,7 @@ import (
 // It acts as the middle-manager for Shards, holding fully resolved specs.
 
 // TableGroupSpec defines the desired state of TableGroup.
+// +kubebuilder:validation:XValidation:rule="!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload) || !self.postgresProxy.tlsOffload || (has(self.certCommonName) && size(self.certCommonName) > 0)",message="postgresProxy.tlsOffload requires certCommonName"
 type TableGroupSpec struct {
 	// DatabaseName is the name of the logical database.
 	DatabaseName DatabaseName `json:"databaseName"`

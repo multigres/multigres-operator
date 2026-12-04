@@ -13,6 +13,7 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
@@ -309,15 +310,9 @@ func (r *Resolver) ValidateClusterLogic(
 	// ------------------------------------------------------------------
 	// 0d2. PostgreSQL Proxy Validation
 	// ------------------------------------------------------------------
-	// Multigateway parses each entry with netip.ParsePrefix and refuses to
-	// start on one it cannot parse, so reject it here instead.
-	if pp := cluster.Spec.PostgresProxy; pp != nil {
-		for _, cidr := range pp.TrustedCIDRs {
-			if _, err := netip.ParsePrefix(cidr); err != nil {
-				return nil, fmt.Errorf(
-					"postgresProxy.trustedCIDRs contains invalid CIDR: %q", cidr,
-				)
-			}
+	if proxy := cluster.Spec.PostgresProxy; proxy != nil {
+		if err := validateTrustedProxyCIDRs(proxy.TrustedCIDRs); err != nil {
+			return nil, err
 		}
 	}
 
@@ -686,6 +681,30 @@ func (r *Resolver) ValidateClusterLogic(
 	}
 
 	return warnings, nil
+}
+
+// validateTrustedProxyCIDRs uses the gateway's parser and compares network ranges.
+func validateTrustedProxyCIDRs(cidrs []string) error {
+	path := field.NewPath("spec", "postgresProxy", "trustedCIDRs")
+	firstIndex := make(map[netip.Prefix]int, len(cidrs))
+	var errs field.ErrorList
+	for i, cidr := range cidrs {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			errs = append(errs, field.Invalid(path.Index(i), cidr, "must be an IPv4 or IPv6 CIDR"))
+			continue
+		}
+		network := prefix.Masked()
+		if first, found := firstIndex[network]; found {
+			errs = append(errs, field.Invalid(
+				path.Index(i), cidr,
+				fmt.Sprintf("same network as trustedCIDRs[%d] (%s)", first, network),
+			))
+			continue
+		}
+		firstIndex[network] = i
+	}
+	return errs.ToAggregate()
 }
 
 // hasDefaultStorageClass checks if the cluster has at least one StorageClass

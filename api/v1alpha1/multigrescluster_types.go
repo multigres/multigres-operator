@@ -78,7 +78,6 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(self.mode) == has(oldSelf.mode) && (!has(self.mode) || self.mode == oldSelf.mode)",message="mode is immutable and can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode != 'lite' || size(self.cells) == 1",message="lite mode requires exactly one cluster cell"
 // +kubebuilder:validation:XValidation:rule="!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload) || !self.postgresProxy.tlsOffload || (has(self.certCommonName) && size(self.certCommonName) > 0)",message="postgresProxy.tlsOffload requires certCommonName"
-// +kubebuilder:validation:XValidation:rule="!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload) || !self.postgresProxy.tlsOffload || (has(self.postgresProxy.trustedCIDRs) && size(self.postgresProxy.trustedCIDRs) > 0)",message="postgresProxy.tlsOffload requires at least one trustedCIDRs entry"
 type MultigresClusterSpec struct {
 	// Mode selects how the cluster runs. Empty runs multigateway Deployments,
 	// multiorch and a cohort of pool pods per shard. "lite" runs one pod that

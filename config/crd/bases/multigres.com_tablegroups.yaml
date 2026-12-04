@@ -590,12 +590,20 @@ spec:
                       (--pg-trusted-proxy-cidrs), in CIDR notation. At least one entry is
                       required when tlsOffload is enabled. Otherwise, an empty list leaves
                       header acceptance to the runtime default, which trusts any TCP peer.
+                      Write IPv4 octets and prefix lengths without leading zeros.
                     items:
+                      format: cidr
+                      pattern: ^([0-9A-Fa-f:]+|([0-9A-Fa-f:]*:)?(0|[1-9][0-9]{0,2})([.](0|[1-9][0-9]{0,2})){3})/(0|[1-9][0-9]{0,2})$
                       type: string
                     maxItems: 32
                     type: array
                     x-kubernetes-list-type: set
                 type: object
+                x-kubernetes-validations:
+                - message: postgresProxy.tlsOffload requires at least one trustedCIDRs
+                    entry
+                  rule: '!has(self.tlsOffload) || !self.tlsOffload || (has(self.trustedCIDRs)
+                    && size(self.trustedCIDRs) > 0)'
               postgresSuperuser:
                 description: |-
                   PostgresSuperuser is the resolved Postgres superuser name.
@@ -3217,6 +3225,11 @@ spec:
             - shards
             - tableGroupName
             type: object
+            x-kubernetes-validations:
+            - message: postgresProxy.tlsOffload requires certCommonName
+              rule: '!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload)
+                || !self.postgresProxy.tlsOffload || (has(self.certCommonName) &&
+                size(self.certCommonName) > 0)'
           status:
             description: TableGroupStatus defines the observed state of TableGroup.
             properties:
