@@ -349,7 +349,7 @@ guides in `docs/monitoring/runbooks/`.
 
 ### Grafana dashboards
 
-Three pre-built dashboards with cross-linking:
+The observability stack provisions four Grafana dashboards.
 
 - **Operator Health**: Reconcile rates, errors, latency, queue depth, webhook
   metrics, Go runtime (goroutines, memory, GC)
@@ -357,6 +357,8 @@ Three pre-built dashboards with cross-linking:
   (desired vs ready), backup age, drain operations, rolling updates
 - **Data Plane**: HTTP/gRPC response codes and latency, PostgreSQL connection
   pool states, recovery actions, health check durations, topology operations
+- **TopoServers** tracks global and local etcd member health, Raft proposals,
+  backend storage, disk latency, and peer connectivity.
 
 ### OpenTelemetry distributed tracing
 

@@ -1,0 +1,989 @@
+{
+  "title": "Multigres TopoServers",
+  "uid": "multigres-toposervers",
+  "description": "etcd member health, consensus, storage, and peer connectivity for global and local Multigres TopoServers.",
+  "tags": ["multigres", "etcd", "toposerver"],
+  "editable": true,
+  "schemaVersion": 39,
+  "version": 6,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "templating": {
+    "list": [
+      {
+        "allValue": ".+",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "default"
+        },
+        "definition": "query_result(count by (toposerver) (up{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\"} or label_replace(up{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\".+-[0-9]+\"}, \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")))",
+        "includeAll": true,
+        "label": "TopoServer",
+        "multi": true,
+        "name": "toposerver",
+        "options": [],
+        "query": {
+          "qryType": 3,
+          "query": "query_result(count by (toposerver) (up{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\"} or label_replace(up{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\".+-[0-9]+\"}, \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")))",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery",
+          "varQuery": "count by (toposerver) (up{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\"} or label_replace(up{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\".+-[0-9]+\"}, \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\"))"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query",
+        "regex": "/toposerver=\"([^\"]+)\"/"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "panels": [],
+      "title": "Member and leader health",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Up means the metrics endpoint responded. Down means a discovered target could not be scraped. A gap means there is no sample.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "mappings": [
+            {
+              "options": {
+                "0": {
+                  "color": "red",
+                  "index": 0,
+                  "text": "Down"
+                },
+                "1": {
+                  "color": "green",
+                  "index": 1,
+                  "text": "Up"
+                }
+              },
+              "type": "value"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "mergeValues": true,
+        "showValue": "always",
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "up{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}\nor label_replace(up{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}, \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Member scrape status",
+      "type": "state-timeline"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Whether each member sees an elected leader. Followers with a known leader also report Yes.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "mappings": [
+            {
+              "options": {
+                "0": {
+                  "color": "red",
+                  "index": 0,
+                  "text": "No"
+                },
+                "1": {
+                  "color": "green",
+                  "index": 1,
+                  "text": "Yes"
+                }
+              },
+              "type": "value"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "mergeValues": true,
+        "showValue": "always",
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "etcd_server_has_leader{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}\nor label_replace(etcd_server_has_leader{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}, \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Leader presence",
+      "type": "state-timeline"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Estimated leader changes observed by each member over the trailing rate window. Multiple members can report the same election.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "id": 4,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "increase(etcd_server_leader_changes_seen_total{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}[$__rate_interval])\nor label_replace(increase(etcd_server_leader_changes_seen_total{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}[$__rate_interval]), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Leader changes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Replica counts reported by the operator. Ready tracks StatefulSet ready replicas. The operator reports the observed StatefulSet replica count as desired.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "id": 5,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "max by (namespace, name, state) (\n  label_replace(multigres_operator_toposerver_replicas{name=~\"${toposerver}\",state=~\"ready|desired\",exported_namespace!=\"\"}, \"namespace\", \"$1\", \"exported_namespace\", \"(.+)\")\n  or multigres_operator_toposerver_replicas{name=~\"${toposerver}\",state=~\"ready|desired\",exported_namespace=\"\",namespace!=\"\"}\n)",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{name}} · {{state}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Ready and desired replicas",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "id": 6,
+      "panels": [],
+      "title": "Proposals and requests",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Consensus proposals queued for commit on each member.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "etcd_server_proposals_pending{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}\nor label_replace(etcd_server_proposals_pending{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}, \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Pending proposals",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Failed consensus proposals per second on each member.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "rate(etcd_server_proposals_failed_total{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}[$__rate_interval])\nor label_replace(rate(etcd_server_proposals_failed_total{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}[$__rate_interval]), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Failed proposals",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Completed etcd requests per second by gRPC service, method, and non-OK status. A code may be absent until etcd emits it.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "sum by (namespace, toposerver, pod, grpc_service, grpc_method, grpc_code) (rate(grpc_server_handled_total{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\",grpc_code!=\"OK\"}[$__rate_interval]))\nor label_replace(sum by (namespace, toposerver, pod, grpc_service, grpc_method, grpc_code) (rate(grpc_server_handled_total{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\",grpc_code!=\"OK\"}[$__rate_interval])), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}} · {{grpc_service}}/{{grpc_method}} · {{grpc_code}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Non-OK gRPC responses",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Rolling five-minute count of completed WAL fsync calls per member that took longer than 1.024 seconds, the histogram bucket boundary nearest one second. A stall appears after the fsync call returns.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMax": 1,
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "none",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "id": 19,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "clamp_min(increase(etcd_disk_wal_fsync_duration_seconds_count{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}[5m]) - ignoring(le) increase(etcd_disk_wal_fsync_duration_seconds_bucket{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\",le=\"1.024\"}[5m]), 0)\nor label_replace(clamp_min(increase(etcd_disk_wal_fsync_duration_seconds_count{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}[5m]) - ignoring(le) increase(etcd_disk_wal_fsync_duration_seconds_bucket{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\",le=\"1.024\"}[5m]), 0), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "WAL fsync stalls over ~1 s",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "id": 10,
+      "panels": [],
+      "title": "Backend storage and disk",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Backend file size and configured backend quota in bytes for each member.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 35
+      },
+      "id": 11,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "etcd_mvcc_db_total_size_in_bytes{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}\nor label_replace(etcd_mvcc_db_total_size_in_bytes{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}, \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}} · size",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "etcd_server_quota_backend_bytes{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}\nor label_replace(etcd_server_quota_backend_bytes{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}, \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}} · quota",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Backend size and quota",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Backend file size divided by the configured byte quota for each member.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 35
+      },
+      "id": 12,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "etcd_mvcc_db_total_size_in_bytes{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"} / on (namespace, toposerver, pod) (etcd_server_quota_backend_bytes{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"} > 0)\nor label_replace(etcd_mvcc_db_total_size_in_bytes{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"} / on (namespace, toposerver, pod) (etcd_server_quota_backend_bytes{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"} > 0), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Backend quota used",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "99th percentile time to sync the write-ahead log on each member.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 43
+      },
+      "id": 13,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (namespace, toposerver, pod, le) (rate(etcd_disk_wal_fsync_duration_seconds_bucket{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}[$__rate_interval])))\nor label_replace(histogram_quantile(0.99, sum by (namespace, toposerver, pod, le) (rate(etcd_disk_wal_fsync_duration_seconds_bucket{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}[$__rate_interval]))), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "WAL fsync latency p99",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "99th percentile time to commit backend updates on each member.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 43
+      },
+      "id": 14,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (namespace, toposerver, pod, le) (rate(etcd_disk_backend_commit_duration_seconds_bucket{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}[$__rate_interval])))\nor label_replace(histogram_quantile(0.99, sum by (namespace, toposerver, pod, le) (rate(etcd_disk_backend_commit_duration_seconds_bucket{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}[$__rate_interval]))), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Backend commit latency p99",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 51
+      },
+      "id": 15,
+      "panels": [],
+      "title": "Peer network",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "99th percentile round-trip time from each member to a remote etcd member ID.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 52
+      },
+      "id": 16,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (namespace, toposerver, pod, To, le) (rate(etcd_network_peer_round_trip_time_seconds_bucket{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}[$__rate_interval])))\nor label_replace(histogram_quantile(0.99, sum by (namespace, toposerver, pod, To, le) (rate(etcd_network_peer_round_trip_time_seconds_bucket{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}[$__rate_interval]))), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}} → {{To}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Peer round-trip latency p99",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Failed sends per second from each member to a remote etcd member ID.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 52
+      },
+      "id": 17,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "rate(etcd_network_peer_sent_failures_total{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"}[$__rate_interval])\nor label_replace(rate(etcd_network_peer_sent_failures_total{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}[$__rate_interval]), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}} → {{To}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Peer send failures",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "default"
+      },
+      "description": "Active Raft peer connections observed by each member. A single-member TopoServer has no peers.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 60
+      },
+      "id": 18,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "default"
+          },
+          "editorMode": "code",
+          "expr": "sum by (namespace, toposerver, pod) (etcd_network_active_peers{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver!=\"\",toposerver=~\"${toposerver}\"})\nor label_replace(sum by (namespace, toposerver, pod) (etcd_network_active_peers{job=\"multigres/etcd-topo\",namespace!=\"\",toposerver=\"\",pod=~\"(${toposerver})-[0-9]+\"}), \"toposerver\", \"$1\", \"pod\", \"(.+)-[0-9]+\")",
+          "instant": false,
+          "legendFormat": "{{namespace}} / {{toposerver}} / {{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Active peer connections",
+      "type": "timeseries"
+    }
+  ]
+}
