@@ -98,7 +98,7 @@ func TestPostgresProxy(t *testing.T) {
 			firstRelay := net.JoinHostPort(first.Status.PodIP, strconv.Itoa(proxyPort))
 			secondRelay := net.JoinHostPort(second.Status.PodIP, strconv.Itoa(proxyPort))
 			probe.waitForQuery(t, firstRelay, "-write")
-			probe.requireRejected(t, secondRelay)
+			probe.requireRelayRejected(t, gateway, mode.container, secondRelay, firstRelay)
 
 			// Use the trusted peer for both headerless probes so the only
 			// difference between them is the presence of PostgreSQL ALPN.
@@ -110,9 +110,9 @@ func TestPostgresProxy(t *testing.T) {
 			updated := cr.DeepCopy()
 			updated.Spec.PostgresProxy.TrustedCIDRs = []string{secondCIDR}
 			require.NoError(t, c.Patch(t.Context(), updated, client.MergeFrom(cr)))
-			waitForGateway(t, ns, service, mode.container, secondCIDR, gateway.UID)
+			replacement := waitForGateway(t, ns, service, mode.container, secondCIDR, gateway.UID)
 			probe.waitForQuery(t, secondRelay)
-			probe.requireRejected(t, firstRelay)
+			probe.requireRelayRejected(t, replacement, mode.container, firstRelay, secondRelay)
 		})
 	}
 }
@@ -260,6 +260,53 @@ func waitForGateway(
 type sqlProbe struct {
 	namespace, clientPod, hostname string
 	ca                             []byte
+}
+
+func (p sqlProbe) requireRelayRejected(
+	t *testing.T, gateway *corev1.Pod, container, untrusted, trusted string,
+) {
+	t.Helper()
+	// A gateway shutdown can also close a connection during startup. Require
+	// the same ready process around the rejection and verify it still serves SQL.
+	before := requireReadyGateway(t, gateway, container)
+	p.requireRejected(t, untrusted)
+	output, err := p.run(t.Context(), trusted)
+	require.NoError(t, err, "trusted proxy after rejection: %s", output)
+	after := requireReadyGateway(t, gateway, container)
+	require.Equal(t, before.ContainerID, after.ContainerID, "gateway container changed")
+	require.Equal(t, before.RestartCount, after.RestartCount, "gateway restarted during probe")
+}
+
+func requireReadyGateway(
+	t *testing.T,
+	gateway *corev1.Pod,
+	container string,
+) corev1.ContainerStatus {
+	t.Helper()
+	current, err := cluster.Clientset.CoreV1().Pods(gateway.Namespace).Get(
+		t.Context(), gateway.Name, metav1.GetOptions{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, gateway.UID, current.UID, "gateway Pod changed during probe")
+	require.Nil(t, current.DeletionTimestamp, "gateway Pod is terminating")
+	require.True(
+		t,
+		slices.ContainsFunc(current.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}),
+		"gateway Pod is not Ready",
+	)
+	index := slices.IndexFunc(
+		current.Status.ContainerStatuses,
+		func(c corev1.ContainerStatus) bool {
+			return c.Name == container
+		},
+	)
+	require.NotEqual(t, -1, index, "gateway container status")
+	status := current.Status.ContainerStatuses[index]
+	require.NotEmpty(t, status.ContainerID, "gateway container ID")
+	require.True(t, status.Ready, "gateway container is not Ready")
+	return status
 }
 
 func (p sqlProbe) run(ctx context.Context, address string, options ...string) (string, error) {

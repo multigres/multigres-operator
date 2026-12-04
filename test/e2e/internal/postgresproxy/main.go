@@ -118,7 +118,11 @@ func relay(client *net.TCPConn, backend string) error {
 	header := []byte("\r\n\r\n\x00\r\nQUIT\n\x21\x11\x00\x0c")
 	src := client.RemoteAddr().(*net.TCPAddr).AddrPort()
 	dst := client.LocalAddr().(*net.TCPAddr).AddrPort()
-	srcIP, dstIP := src.Addr().Unmap().As4(), dst.Addr().Unmap().As4()
+	srcAddr, dstAddr := src.Addr().Unmap(), dst.Addr().Unmap()
+	if !srcAddr.Is4() || !dstAddr.Is4() {
+		return fmt.Errorf("test relay requires IPv4 addresses, got %s and %s", src, dst)
+	}
+	srcIP, dstIP := srcAddr.As4(), dstAddr.As4()
 	header = append(header, srcIP[:]...)
 	header = append(header, dstIP[:]...)
 	header = binary.BigEndian.AppendUint16(header, src.Port())
@@ -130,7 +134,15 @@ func relay(client *net.TCPConn, backend string) error {
 	if _, err := client.Write([]byte{'S'}); err != nil {
 		return err
 	}
-	// Forward the original TLS stream after answering SSLRequest locally.
+
+	// The deadline covers relay setup. The TLS stream and SQL session can
+	// continue after it expires.
+	if err := client.SetDeadline(time.Time{}); err != nil {
+		return err
+	}
+	if err := upstream.SetDeadline(time.Time{}); err != nil {
+		return err
+	}
 	forwarded := make(chan struct{})
 	go func() {
 		defer close(forwarded)
@@ -209,7 +221,7 @@ func query(options queryOptions) error {
 		if options.reject && !reachedTLS {
 			return fmt.Errorf("%w: %w", errProbeUnavailable, err)
 		}
-		if options.reject && startupRejected(err) {
+		if options.reject && startupRejected(err, options.direct) {
 			fmt.Printf("connection rejected during startup: %v\n", err)
 			return nil
 		}
@@ -246,12 +258,12 @@ func query(options queryOptions) error {
 	return nil
 }
 
-// startupRejected recognizes a protocol rejection or a closed connection.
-// Authentication failures, timeouts, and certificate errors fail the probe.
-func startupRejected(err error) bool {
+// Direct TLS without ALPN returns protocol_violation. Untrusted PROXY
+// headers are rejected before TLS, so the relay can only see a close.
+func startupRejected(err error, direct bool) bool {
 	var diagnostic *pgconn.PgError
-	if errors.As(err, &diagnostic) {
-		return diagnostic.Code == "08P01" // protocol_violation
+	if direct {
+		return errors.As(err, &diagnostic) && diagnostic.Code == "08P01"
 	}
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
