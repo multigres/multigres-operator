@@ -70,6 +70,7 @@ func BuildCell(
 			LogLevels:      cluster.Spec.LogLevels,
 			InternalTLS:    cluster.Spec.InternalTLS,
 			CertCommonName: cluster.Spec.CertCommonName,
+			PostgresProxy:  cluster.Spec.PostgresProxy,
 		},
 	}
 

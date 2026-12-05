@@ -145,3 +145,16 @@ jobs:
       test-spec: ${{ matrix.test }}
       mode: shared
       operator-image-artifact: operator-image
+
+  postgres-proxy-e2e:
+    name: PostgreSQL proxy qualification
+    needs: e2e-build
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_reusable-e2e.yaml
+    with:
+      mode: dedicated
+      test-spec: postgresproxy
+      qualification-test: TestPostgresProxy
+      operator-image-artifact: operator-image
+      timeout-minutes: 30

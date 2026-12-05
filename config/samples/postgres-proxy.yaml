@@ -1,0 +1,19 @@
+apiVersion: multigres.com/v1alpha1
+kind: MultigresCluster
+metadata:
+  name: postgres-proxy
+spec:
+  postgresPasswordSecretRef:
+    name: multigres-admin-password
+    key: password
+  cells:
+    - name: zone-a
+      zoneId: use1-az1
+  # Use the DNS name clients connect to and an installed cert-manager ClusterIssuer.
+  certCommonName: db.example.com
+  issuerName: example-issuer
+  postgresProxy:
+    tlsOffload: true
+    trustedCIDRs:
+      # Replace with the proxy's source IP as seen by the gateway.
+      - "192.0.2.10/32"

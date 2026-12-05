@@ -107,6 +107,25 @@ func TestBuildShard(t *testing.T) {
 		}
 	})
 
+	t.Run("PostgresProxy propagates from TableGroup to Shard", func(t *testing.T) {
+		liteTG := tg.DeepCopy()
+		liteTG.Spec.Mode = multigresv1alpha1.ModeLite
+		liteTG.Spec.PostgresProxy = &multigresv1alpha1.PostgresProxyConfig{
+			TLSOffload: ptr.To(true),
+		}
+		got, err := BuildShard(liteTG, shardSpec, scheme)
+		if err != nil {
+			t.Fatalf("BuildShard() error = %v", err)
+		}
+		if !reflect.DeepEqual(got.Spec.PostgresProxy, liteTG.Spec.PostgresProxy) {
+			t.Errorf(
+				"Spec.PostgresProxy = %#v, want propagated %#v",
+				got.Spec.PostgresProxy,
+				liteTG.Spec.PostgresProxy,
+			)
+		}
+	})
+
 	t.Run("DurabilityPolicy propagates from TableGroup to Shard", func(t *testing.T) {
 		tgWithPolicy := tg.DeepCopy()
 		tgWithPolicy.Spec.DurabilityPolicy = "MULTI_CELL_AT_LEAST_2"

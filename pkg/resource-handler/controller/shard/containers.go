@@ -797,6 +797,7 @@ func buildLiteContainer(
 			"--pg-tls-key-file", litePublicTLSKeyFile,
 		)
 	}
+	args = append(args, shard.Spec.PostgresProxy.Args()...)
 	if shard.Spec.Backup != nil {
 		args = append(args,
 			"--pgbackrest-cert-file="+PgBackRestCertMountPath+"/pgbackrest.crt",

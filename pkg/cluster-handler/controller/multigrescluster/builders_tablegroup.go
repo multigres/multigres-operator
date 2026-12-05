@@ -74,6 +74,7 @@ func BuildTableGroup(
 				multigresv1alpha1.MergeBackupConfig(dbCfg.Backup, cluster.Spec.Backup),
 			),
 			CertCommonName:     cluster.Spec.CertCommonName,
+			PostgresProxy:      cluster.Spec.PostgresProxy,
 			InternalTLS:        cluster.Spec.InternalTLS,
 			Observability:      cluster.Spec.Observability,
 			LogLevels:          cluster.Spec.LogLevels,
