@@ -8,7 +8,7 @@ const (
 	DefaultPostgresImage = "ghcr.io/multigres/pgctld@sha256:c5d19bcb3750152223544f385b799297f6a67b35bbcd5528504ba409014fd8ce"
 
 	// DefaultEtcdImage is the default container image for the managed Etcd cluster.
-	DefaultEtcdImage = "gcr.io/etcd-development/etcd:v3.6.7"
+	DefaultEtcdImage = "gcr.io/etcd-development/etcd:v3.6.17"
 
 	// DefaultMultiadminImage is the default container image for the Multiadmin component.
 	DefaultMultiadminImage = "ghcr.io/multigres/multigres@sha256:f02b653432c08c972db9be125b63d38e2b4fdeba3d5ba8a708cd025080ac7e06"

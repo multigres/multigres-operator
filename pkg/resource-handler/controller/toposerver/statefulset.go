@@ -12,6 +12,7 @@ import (
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/resource-handler/controller/storage"
+	"github.com/multigres/multigres-operator/pkg/topology"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 	"github.com/multigres/multigres-operator/pkg/util/pvc"
 )
@@ -97,6 +98,26 @@ func BuildStatefulSet(
 		return nil, err
 	}
 
+	env := buildContainerEnv(
+		toposerver.Name,
+		toposerver.Namespace,
+		replicas,
+		headlessServiceName,
+		tlsEnabled,
+	)
+	env = append(env, maintenanceEnv...)
+	if tlsEnabled && topology.AuthManaged(toposerver) {
+		env = append(
+			env,
+			corev1.EnvVar{Name: etcdPeerAllowedCN, Value: servingCommonName(toposerver)},
+		)
+		if !toposerver.Status.AuthEnabled {
+			env = append(env, corev1.EnvVar{
+				Name: etcdClientAllowedHostname, Value: adminBootstrapDNSName,
+			})
+		}
+	}
+
 	volumeMounts := []corev1.VolumeMount{
 		{
 			Name:      DataVolumeName,
@@ -148,16 +169,10 @@ func BuildStatefulSet(
 				Spec: corev1.PodSpec{
 					Containers: []corev1.Container{
 						{
-							Name:      "etcd",
-							Image:     image,
-							Resources: resources,
-							Env: append(buildContainerEnv(
-								toposerver.Name,
-								toposerver.Namespace,
-								replicas,
-								headlessServiceName,
-								tlsEnabled,
-							), maintenanceEnv...),
+							Name:         "etcd",
+							Image:        image,
+							Resources:    resources,
+							Env:          env,
 							Ports:        buildContainerPorts(toposerver),
 							VolumeMounts: volumeMounts,
 							StartupProbe: &corev1.Probe{

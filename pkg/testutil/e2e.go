@@ -60,7 +60,7 @@ var MultigresImages = []string{
 	"ghcr.io/multigres/multigres:main",
 	"ghcr.io/multigres/pgctld:main",
 	"ghcr.io/multigres/multiadmin-web:main",
-	"gcr.io/etcd-development/etcd:v3.6.7",
+	"gcr.io/etcd-development/etcd:v3.6.17",
 }
 
 // ---------------------------------------------------------------------------
