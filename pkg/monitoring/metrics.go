@@ -140,6 +140,16 @@ var (
 		},
 		[]string{"cluster", "shard", "namespace"},
 	)
+
+	deletionWaitStart = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "multigres_operator_deletion_wait_start_timestamp_seconds",
+			Help: "Unix time a graceful deletion wait began, one series per child its parent is waiting on: " +
+				"a Cell or TableGroup its MultigresCluster marked pending-deletion, a Shard its TableGroup marked, " +
+				"or a Pod its Shard is draining. Removed when the wait ends. Age is time() minus the value.",
+		},
+		[]string{"cluster", "namespace", "parent", "kind", "name"},
+	)
 )
 
 func init() {
@@ -160,6 +170,7 @@ func init() {
 		reconcileErrorsTotal,
 		shardPostureInconsistent,
 		shardHasPrimary,
+		deletionWaitStart,
 	)
 }
 
@@ -183,6 +194,7 @@ func Collectors() []prometheus.Collector {
 		reconcileErrorsTotal,
 		shardPostureInconsistent,
 		shardHasPrimary,
+		deletionWaitStart,
 	}
 }
 

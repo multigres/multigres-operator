@@ -173,6 +173,7 @@ func (r *ShardReconciler) Reconcile(
 	if gated, err := r.Gate.Gated(ctx, r.Client, shard); gated || err != nil {
 		return ctrl.Result{}, err
 	}
+	r.observePodDrains(ctx, shard)
 
 	// Finalizer gates deletion so PVCs can be detached + labelled orphan
 	// before Kubernetes cascade-GC fires.

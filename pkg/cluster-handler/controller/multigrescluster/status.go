@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -14,8 +15,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/cluster-handler/handshake"
 	"github.com/multigres/multigres-operator/pkg/ownership"
 	"github.com/multigres/multigres-operator/pkg/resolver"
+	"github.com/multigres/multigres-operator/pkg/util/metadata"
 )
 
 type tableGroupStatusIdentity struct {
@@ -23,11 +26,62 @@ type tableGroupStatusIdentity struct {
 	tableGroup multigresv1alpha1.TableGroupName
 }
 
-func (r *MultigresClusterReconciler) childStatusReader() client.Reader {
+func (r *MultigresClusterReconciler) statusReader() client.Reader {
 	if r.APIReader != nil {
 		return r.APIReader
 	}
 	return r.Client
+}
+
+func (r *MultigresClusterReconciler) listStatusChildren(
+	ctx context.Context,
+	cluster *multigresv1alpha1.MultigresCluster,
+) (*multigresv1alpha1.CellList, *multigresv1alpha1.TableGroupList, error) {
+	reader := r.statusReader()
+	ns := client.InNamespace(cluster.Namespace)
+	labels := client.MatchingLabels{metadata.LabelMultigresCluster: cluster.Name}
+	cells := &multigresv1alpha1.CellList{}
+	if err := reader.List(ctx, cells, ns, labels); err != nil {
+		return nil, nil, fmt.Errorf("failed to list cells for status: %w", err)
+	}
+	tgs := &multigresv1alpha1.TableGroupList{}
+	if err := reader.List(ctx, tgs, ns, labels); err != nil {
+		return nil, nil, fmt.Errorf("failed to list tablegroups for status: %w", err)
+	}
+	return cells, tgs, nil
+}
+
+func judgeDeletionWaits(
+	cluster *multigresv1alpha1.MultigresCluster,
+	cells *multigresv1alpha1.CellList,
+	tgs *multigresv1alpha1.TableGroupList,
+) handshake.Escalation {
+	return handshake.Judge(
+		cluster, &cluster.Status.Conditions, time.Now(),
+		handshake.Cells(cells.Items), handshake.TableGroups(tgs.Items),
+	)
+}
+
+func (r *MultigresClusterReconciler) refreshDeletionWaitStatus(
+	ctx context.Context,
+	key client.ObjectKey,
+) error {
+	// Topology reconciliation can already have written status this pass.
+	// Base the whole-status apply on the persisted status rather than the cached snapshot.
+	cluster := &multigresv1alpha1.MultigresCluster{}
+	if err := r.statusReader().Get(ctx, key, cluster); err != nil {
+		return fmt.Errorf("failed to get cluster for deletion wait status: %w", err)
+	}
+	cells, tgs, err := r.listStatusChildren(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	before := slices.Clone(cluster.Status.Conditions)
+	escalation := judgeDeletionWaits(cluster, cells, tgs)
+	if slices.Equal(before, cluster.Status.Conditions) {
+		return nil
+	}
+	return r.applyStatus(ctx, cluster, escalation)
 }
 
 // extractExternalEndpoint resolves the externally reachable endpoint for the
@@ -134,7 +188,7 @@ func (r *MultigresClusterReconciler) updateStatus(
 	if err != nil {
 		return fmt.Errorf("failed to resolve global topo for status: %w", err)
 	}
-	childReader := r.childStatusReader()
+	childReader := r.statusReader()
 
 	oldPhase := cluster.Status.Phase
 	cluster.Status.ObservedGeneration = cluster.Generation
@@ -143,15 +197,11 @@ func (r *MultigresClusterReconciler) updateStatus(
 		map[multigresv1alpha1.DatabaseName]multigresv1alpha1.DatabaseStatusSummary,
 	)
 
-	cells := &multigresv1alpha1.CellList{}
-	if err := childReader.List(
-		ctx,
-		cells,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels{"multigres.com/cluster": cluster.Name},
-	); err != nil {
-		return fmt.Errorf("failed to list cells for status: %w", err)
+	cells, tgs, err := r.listStatusChildren(ctx, cluster)
+	if err != nil {
+		return err
 	}
+	escalation := judgeDeletionWaits(cluster, cells, tgs)
 
 	for _, c := range cells.Items {
 		ready := false
@@ -166,16 +216,6 @@ func (r *MultigresClusterReconciler) updateStatus(
 			Ready:           ready,
 			GatewayReplicas: c.Status.GatewayReplicas,
 		}
-	}
-
-	tgs := &multigresv1alpha1.TableGroupList{}
-	if err := childReader.List(
-		ctx,
-		tgs,
-		client.InNamespace(cluster.Namespace),
-		client.MatchingLabels{"multigres.com/cluster": cluster.Name},
-	); err != nil {
-		return fmt.Errorf("failed to list tablegroups for status: %w", err)
 	}
 
 	dbShards := make(map[multigresv1alpha1.DatabaseName]struct {
@@ -453,8 +493,6 @@ func (r *MultigresClusterReconciler) updateStatus(
 		)
 	}
 
-	patchObj := statusApplyObject(cluster)
-
 	if oldPhase != cluster.Status.Phase {
 		r.Recorder.Eventf(
 			cluster,
@@ -465,13 +503,26 @@ func (r *MultigresClusterReconciler) updateStatus(
 			cluster.Status.Phase,
 		)
 	}
+	return r.applyStatus(ctx, cluster, escalation)
+}
 
+func (r *MultigresClusterReconciler) applyStatus(
+	ctx context.Context,
+	cluster *multigresv1alpha1.MultigresCluster,
+	escalation handshake.Escalation,
+) error {
 	// Note: We rely on Server-Side Apply (SSA) to handle idempotency.
 	// If the status hasn't changed, the API server will treat this Patch as a no-op,
 	// so we don't need a manual DeepEqual check here.
-	if err := ownership.ApplyStatus(ctx, r.Client, patchObj, ownership.ManagerCluster); err != nil {
+	if err := ownership.ApplyStatus(
+		ctx,
+		r.Client,
+		statusApplyObject(cluster),
+		ownership.ManagerCluster,
+	); err != nil {
 		return fmt.Errorf("failed to patch status: %w", err)
 	}
+	escalation.Announce(r.Recorder)
 	return nil
 }
 
