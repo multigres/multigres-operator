@@ -26,6 +26,10 @@ type TableGroup struct {
 	// StateCreating. A state this package does not name, including none,
 	// is neither provisioned nor removed.
 	State string
+	// Connection is the name of the connection that serves a foreign
+	// tablegroup, whose one shard is served by the external PostgreSQL the
+	// connection names. Empty for a managed tablegroup.
+	Connection string
 }
 
 // The TableGroupState values a provisioner acts on.
@@ -55,6 +59,9 @@ type wireTableGroup struct {
 	Name         string      `json:"name"`
 	Shards       []string    `json:"shards"`
 	State        string      `json:"state"`
+	// Connection is omitted by protojson when empty, and absent from a
+	// multiadmin that predates foreign tablegroups: both read as managed.
+	Connection string `json:"connection"`
 }
 
 type wireResponse struct {
@@ -108,7 +115,13 @@ func ListDesiredTableGroups(
 				err,
 			)
 		}
-		out = append(out, TableGroup{ID: id, Name: w.Name, Shards: w.Shards, State: w.State})
+		out = append(out, TableGroup{
+			ID:         id,
+			Name:       w.Name,
+			Shards:     w.Shards,
+			State:      w.State,
+			Connection: w.Connection,
+		})
 	}
 	return out, nil
 }
