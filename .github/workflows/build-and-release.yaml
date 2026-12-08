@@ -19,7 +19,7 @@ jobs:
     if: >-
       (github.event_name == 'push' &&
        ((github.ref == 'refs/heads/main' && github.workflow_ref == format('{0}/.github/workflows/main.yaml@{1}', github.repository, github.ref) &&
-         (github.repository == 'multigres/multigres-operator' || vars.PUBLISH_MAIN_IMAGE == 'true')) ||
+         vars.PUBLISH_MAIN_BUILDS == 'true') ||
         (github.repository == 'multigres/multigres-operator' && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('{0}/.github/workflows/release.yaml@{1}', github.repository, github.ref)))) ||
       (inputs.dry-run && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
        github.workflow_ref == format('{0}/.github/workflows/release-dry-run.yaml@{1}', github.repository, github.ref))
