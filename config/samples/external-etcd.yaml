@@ -39,7 +39,7 @@ spec:
       spec:
         localTopoServer:
           etcd:
-            image: "gcr.io/etcd-development/etcd:v3.6.7"
+            image: "gcr.io/etcd-development/etcd:v3.6.17"
             replicas: 3
             storage:
               size: "1Gi"
