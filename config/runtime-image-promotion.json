@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "upstream_sha": "e7bc3dc50abfb92d5f2ecb34d9c06b4ec7e9ac23",
-  "operator_sha": "f61f137001d850f761dd9e6f4a5d1a8f912faaa9",
+  "upstream_sha": "44b8d6197f81c0c69d249debb9f07cb4a4e3e81f",
+  "operator_sha": "b8a92c4fc17736fdf1fcbfb380bf1d37feefd96a",
   "nightly_run": {
-    "id": "47482216366",
+    "id": "47754203862",
     "attempt": "1",
-    "url": "https://github.com/multigres/multigres/actions/runs/47482216366/attempts/1"
+    "url": "https://github.com/multigres/multigres/actions/runs/47754203862/attempts/1"
   },
   "canary_run": {
-    "id": "47502755368",
+    "id": "47787771631",
     "attempt": "1",
-    "url": "https://github.com/multigres/multigres-operator/actions/runs/47502755368/attempts/1"
+    "url": "https://github.com/multigres/multigres-operator/actions/runs/47787771631/attempts/1"
   },
   "images": {
-    "multigres": "ghcr.io/multigres/multigres@sha256:f02b653432c08c972db9be125b63d38e2b4fdeba3d5ba8a708cd025080ac7e06",
-    "pgctld": "ghcr.io/multigres/pgctld@sha256:c5d19bcb3750152223544f385b799297f6a67b35bbcd5528504ba409014fd8ce",
-    "multiadmin-web": "ghcr.io/multigres/multiadmin-web@sha256:cd238c0fd8f5bacdb1b616c11761582bdbb0ec64513a8bb5f772d544b9802ccb"
+    "multigres": "ghcr.io/multigres/multigres@sha256:a417c538361828f2c7da3b521399549453ecdf41346f269cb1e1a9adb14fd888",
+    "pgctld": "ghcr.io/multigres/pgctld@sha256:26413f1c95acb53157554be66aeb8341a0c82da3b4366a2b96d4a4cd656362e6",
+    "multiadmin-web": "ghcr.io/multigres/multiadmin-web@sha256:c031a74ea6d0aa9d56ab7b65d077e006b6cd2edbe3ce53d4170eaabb179f6bfd"
   }
 }
