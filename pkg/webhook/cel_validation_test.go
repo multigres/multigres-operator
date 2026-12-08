@@ -1091,3 +1091,41 @@ func TestCEL_MultigresBackup(t *testing.T) {
 		}
 	}
 }
+
+// a MultigresBackupSchedule gets its defaults, and its clusterRef cannot
+// change.
+func TestCEL_MultigresBackupSchedule(t *testing.T) {
+	t.Parallel()
+
+	sched := &multigresv1alpha1.MultigresBackupSchedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "sched", Namespace: testNamespace},
+		Spec: multigresv1alpha1.MultigresBackupScheduleSpec{
+			ClusterRef: multigresv1alpha1.BackupClusterReference{Name: "mgc"},
+			BackupScheduleTemplate: multigresv1alpha1.BackupScheduleTemplate{
+				Schedule: "0 4 * * *",
+				Type:     multigresv1alpha1.BackupKindDifferential,
+			},
+		},
+	}
+	if err := k8sClient.Create(ctx, sched); err != nil {
+		t.Fatalf("Failed to create MultigresBackupSchedule: %v", err)
+	}
+	if sched.Spec.MaxAttempts() != 4 || sched.Spec.Retry.BackoffSeconds != 1800 ||
+		sched.Spec.StartingDeadlineSeconds == nil || *sched.Spec.StartingDeadlineSeconds != 21600 {
+		t.Errorf("defaults not applied: %+v", sched.Spec)
+	}
+	toUpdate := sched.DeepCopy()
+	toUpdate.Spec.Schedule = "0 5 * * *"
+	if err := k8sClient.Update(ctx, toUpdate); err != nil {
+		t.Errorf("schedule should be mutable: %v", err)
+	}
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(sched), sched); err != nil {
+		t.Fatal(err)
+	}
+	toUpdate = sched.DeepCopy()
+	toUpdate.Spec.ClusterRef.Name = "other"
+	if err := k8sClient.Update(ctx, toUpdate); err == nil ||
+		!strings.Contains(err.Error(), "clusterRef is immutable") {
+		t.Errorf("expected clusterRef immutability error, got %v", err)
+	}
+}
