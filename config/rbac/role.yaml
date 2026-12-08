@@ -101,6 +101,7 @@ rules:
   - multigres.com
   resources:
   - cells
+  - multigresbackups
   - multigresclusters
   - shards
   - tablegroups
@@ -126,6 +127,7 @@ rules:
   - multigres.com
   resources:
   - cells/status
+  - multigresbackups/status
   - multigresclusters/status
   - shards/status
   - tablegroups/status
