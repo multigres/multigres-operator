@@ -17,8 +17,12 @@ jobs:
     name: Build
     uses: ./.github/workflows/_reusable-build-changed.yaml
 
+  # A private mirror or a fork builds and publishes the image of each main push
+  # only when the repository variable PUBLISH_MAIN_IMAGE is "true". Version
+  # releases stay limited to this repository: release.yaml does not have this
+  # opt-in.
   run:
-    if: github.repository == 'multigres/multigres-operator'
+    if: github.repository == 'multigres/multigres-operator' || vars.PUBLISH_MAIN_IMAGE == 'true'
     permissions:
       contents: read
       packages: write
@@ -30,6 +34,10 @@ jobs:
       release-tag: ${{ github.sha }}
 
   update-current-release:
+    # A private mirror or a fork makes the current pre-release and its tag only
+    # when the repository variable PUBLISH_CURRENT_RELEASE is "true". The
+    # repository must allow this job to create and move the tag current.
+    if: github.repository == 'multigres/multigres-operator' || vars.PUBLISH_CURRENT_RELEASE == 'true'
     needs: run
     runs-on: ubuntu-latest
     concurrency:
@@ -78,6 +86,10 @@ jobs:
             dist/*
 
   notify-builder:
+    # Set the repository variable DISABLE_NOTIFY_BUILDER to "true" where the
+    # builder repository and its App credentials do not exist, for example in a
+    # private mirror or a fork.
+    if: vars.DISABLE_NOTIFY_BUILDER != 'true'
     needs: update-current-release
     runs-on: ubuntu-latest
     permissions: {}
