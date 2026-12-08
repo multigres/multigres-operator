@@ -57,6 +57,16 @@ Annotations are applied directly to the global multigateway Service metadata. Th
 
 > **Note:** Annotations under the `multigres.com/` prefix are reserved and will be rejected. Cloud load balancer annotations (e.g., `service.beta.kubernetes.io/aws-load-balancer-*`) have no effect on a `ClusterIP` Service — cloud LB controllers only act on `type: LoadBalancer` Services.
 
+## PostgreSQL proxy connections
+
+Set `spec.postgresProxy` when a TCP proxy sends PROXY protocol v2 headers to the PostgreSQL listener. Set `trustedCIDRs` to the proxy source addresses as seen by the gateway. An empty list trusts any TCP peer that can reach the listener to supply a client address. Only use an empty list when network access controls establish that trust.
+
+Enable `tlsOffload` when the proxy answers PostgreSQL's SSLRequest and forwards the TLS stream. This allows clients without PostgreSQL ALPN through a trusted relay. The gateway still terminates TLS and authenticates the client. TLS offload requires a nonempty `trustedCIDRs` list and `certCommonName` for the gateway certificate. Configure cert-manager with a `ClusterIssuer` that can issue for that DNS name.
+
+Before setting either proxy option, verify that the multigateway image in distributed mode or multipooler image in Lite mode includes Multigres commit `3a88c5e6` or later. Clusters using the lazy image update policy can still be running older images.
+
+See the [PostgreSQL proxy sample](../config/samples/postgres-proxy.yaml).
+
 ## Status and Readiness
 
 ### GatewayExternalReady Condition

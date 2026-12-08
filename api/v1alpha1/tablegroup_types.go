@@ -36,6 +36,7 @@ import (
 // It acts as the middle-manager for Shards, holding fully resolved specs.
 
 // TableGroupSpec defines the desired state of TableGroup.
+// +kubebuilder:validation:XValidation:rule="!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload) || !self.postgresProxy.tlsOffload || (has(self.certCommonName) && size(self.certCommonName) > 0)",message="postgresProxy.tlsOffload requires certCommonName"
 type TableGroupSpec struct {
 	// DatabaseName is the name of the logical database.
 	DatabaseName DatabaseName `json:"databaseName"`
@@ -68,6 +69,12 @@ type TableGroupSpec struct {
 	// Inherited from MultigresCluster.Spec.CertCommonName.
 	// +optional
 	CertCommonName string `json:"certCommonName,omitempty"`
+
+	// PostgresProxy configures PROXY protocol v2 handling on the Lite
+	// gateway's PostgreSQL listener. It is unused in distributed mode.
+	// Inherited from MultigresCluster.Spec.PostgresProxy.
+	// +optional
+	PostgresProxy *PostgresProxyConfig `json:"postgresProxy,omitempty"`
 
 	// InternalTLS is the resolved internal component mTLS configuration.
 	// Inherited from MultigresCluster.Spec.InternalTLS.

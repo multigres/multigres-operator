@@ -5,11 +5,13 @@ package webhook_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
@@ -241,6 +243,180 @@ func TestCEL_MultigresCluster(t *testing.T) {
 				if !strings.Contains(err.Error(), tc.expectError) {
 					t.Errorf("Expected error message to contain %q, got %q", tc.expectError, err.Error())
 				}
+			}
+		})
+	}
+}
+
+func TestCEL_PostgresProxyTLSOffload(t *testing.T) {
+	t.Parallel()
+
+	trustedCIDRs := []string{"10.0.0.0/8"}
+	tests := []struct {
+		name       string
+		commonName string
+		proxy      *multigresv1alpha1.PostgresProxyConfig
+		wantError  string
+	}{
+		{
+			name: "offload without certCommonName",
+			proxy: &multigresv1alpha1.PostgresProxyConfig{
+				TLSOffload: ptr.To(true), TrustedCIDRs: trustedCIDRs,
+			},
+			wantError: "postgresProxy.tlsOffload requires certCommonName",
+		},
+		{
+			name:       "offload without trusted CIDRs",
+			commonName: "db.example.com",
+			proxy:      &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(true)},
+			wantError:  "postgresProxy.tlsOffload requires at least one trustedCIDRs entry",
+		},
+		{
+			name:       "offload with certificate and trusted CIDRs",
+			commonName: "db.example.com",
+			proxy: &multigresv1alpha1.PostgresProxyConfig{
+				TLSOffload: ptr.To(true), TrustedCIDRs: trustedCIDRs,
+			},
+		},
+		{
+			name:  "trusted CIDRs without certCommonName",
+			proxy: &multigresv1alpha1.PostgresProxyConfig{TrustedCIDRs: trustedCIDRs},
+		},
+		{
+			name:  "offload off without certCommonName",
+			proxy: &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(false)},
+		},
+	}
+
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &multigresv1alpha1.MultigresCluster{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      fmt.Sprintf("cel-postgres-proxy-%d", i),
+					Namespace: testNamespace,
+				},
+				Spec: multigresv1alpha1.MultigresClusterSpec{
+					Cells:          []multigresv1alpha1.CellConfig{{Name: "zone-a", ZoneID: "use1-az1"}},
+					CertCommonName: tc.commonName,
+					PostgresProxy:  tc.proxy,
+				},
+			}
+			setTestPostgresPasswordSecretRef(cluster)
+			err := k8sClient.Create(ctx, cluster)
+			if err == nil {
+				t.Cleanup(func() { _ = k8sClient.Delete(ctx, cluster) })
+			}
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatalf("expected configuration to be admitted: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected rejection containing %q, got %v", tc.wantError, err)
+			}
+		})
+	}
+}
+
+func TestPostgresProxyCRDValidation(t *testing.T) {
+	t.Parallel()
+
+	privileged := getPrivilegedClient(t)
+	topo := map[string]any{
+		"address":        "etcd:2379",
+		"rootPath":       "/multigres",
+		"implementation": "etcd",
+	}
+	shardImages := map[string]any{
+		"postgres":    "postgres:17",
+		"multiorch":   "multiorch:latest",
+		"multipooler": "multipooler:latest",
+	}
+	specs := map[string]map[string]any{
+		"MultigresCluster": {
+			"cells": []any{map[string]any{"name": "zone-a", "zoneId": "use1-az1"}},
+		},
+		"Cell": {
+			"name":             "zone-a",
+			"zoneId":           "use1-az1",
+			"globalTopoServer": topo,
+			"images": map[string]any{
+				"multigateway": "multigateway:latest",
+			},
+			"multigateway": map[string]any{},
+		},
+		"TableGroup": {
+			"databaseName": "postgres", "tableGroupName": "default", "images": shardImages,
+			"globalTopoServer": topo, "shards": []any{},
+		},
+		"Shard": {
+			"databaseName": "postgres", "tableGroupName": "default", "shardName": "0",
+			"images": shardImages, "globalTopoServer": topo, "multiorch": map[string]any{},
+			"pools": map[string]any{},
+		},
+	}
+	tests := []struct {
+		name, cert, wantError string
+		cidrs                 []any
+	}{
+		{
+			name: "valid IPv4 and IPv6", cert: "db.example.com",
+			cidrs: []any{"192.0.2.10/32", "2001:db8::/32", "2001:db8::192.0.2.0/120"},
+		},
+		{
+			name: "malformed CIDR", cert: "db.example.com",
+			cidrs: []any{"192.0.2.10/32", "2001:db8::/129"}, wantError: "trustedCIDRs[1]",
+		},
+		{
+			name: "leading zeros", cert: "db.example.com",
+			cidrs: []any{"192.0.2.010/32", "10.0.0.0/08"}, wantError: "trustedCIDRs[0]",
+		},
+		{
+			name: "offload without certificate",
+			cidrs: []any{
+				"192.0.2.10/32",
+			},
+			wantError: "postgresProxy.tlsOffload requires certCommonName",
+		},
+		{
+			name:      "offload without trusted CIDRs",
+			cert:      "db.example.com",
+			cidrs:     []any{},
+			wantError: "postgresProxy.tlsOffload requires at least one trustedCIDRs entry",
+		},
+	}
+	for kind, spec := range specs {
+		t.Run(kind, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					obj := (&unstructured.Unstructured{Object: map[string]any{"spec": spec}}).DeepCopy()
+					obj.SetAPIVersion("multigres.com/v1alpha1")
+					obj.SetKind(kind)
+					obj.SetName("proxy-crd-validation")
+					obj.SetNamespace(testNamespace)
+					if kind != "Cell" {
+						setTestObjectPostgresPasswordSecretRef(obj)
+					}
+					objSpec := obj.Object["spec"].(map[string]any)
+					objSpec["certCommonName"] = tc.cert
+					objSpec["postgresProxy"] = map[string]any{
+						"tlsOffload":   true,
+						"trustedCIDRs": tc.cidrs,
+					}
+					err := privileged.Create(ctx, obj, client.DryRunAll)
+					if tc.wantError == "" {
+						if err != nil {
+							t.Fatalf("expected configuration to be admitted: %v", err)
+						}
+					} else if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tc.wantError) {
+						t.Fatalf(
+							"expected CRD validation error containing %q, got %v",
+							tc.wantError,
+							err,
+						)
+					}
+				})
 			}
 		})
 	}
