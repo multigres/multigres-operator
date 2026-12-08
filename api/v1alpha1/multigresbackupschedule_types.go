@@ -118,6 +118,19 @@ type BackupScheduleTemplate struct {
 	FailedBackupsHistoryLimit *int32 `json:"failedBackupsHistoryLimit,omitempty"`
 }
 
+// BackupScheduleEntry declares one schedule inline on a MultigresCluster. The
+// cluster controller renders it into a MultigresBackupSchedule named
+// <cluster>-<name>.
+type BackupScheduleEntry struct {
+	// Name is unique within the list.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=30
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+
+	BackupScheduleTemplate `json:",inline"`
+}
+
 // Defaults applied when a field is unset, matching the CRD defaults. The
 // controllers use these so objects built in code (and objects created before
 // a default existed) behave the same as API-server-defaulted ones.
