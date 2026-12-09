@@ -27,6 +27,16 @@ const legacy = [
   defaults.DefaultEtcdImage,
 ];
 
+test('PR proxy qualification uses the reusable workflow merge checkout', () => {
+  const pullRequest = fs.readFileSync('.github/workflows/pull-request.yaml', 'utf8');
+  const proxy = pullRequest.split('\n  postgres-proxy-e2e:\n')[1]?.split(/\n  [a-z]/)[0];
+  assert.ok(proxy);
+  assert.match(proxy, /uses: \.\/\.github\/workflows\/_reusable-e2e\.yaml/);
+  assert.match(proxy, /test-spec: postgresproxy/);
+  assert.doesNotMatch(proxy, /^\s+ref:/m);
+  assert.match(workflow, /ref: \$\{\{ inputs\.ref \|\| github\.sha \}\}/);
+});
+
 test('a dedicated qualification requires an explicit pass for its named test', (t) => {
   assert.match(workflow, /- name: Apply runtime image overrides\n        if: inputs\.qualification-test == ''/);
   const step = workflow.split('      - name: Run e2e tests\n')[1]

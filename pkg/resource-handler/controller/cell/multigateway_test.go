@@ -2592,6 +2592,68 @@ func TestBuildMultigatewayDeployment_ClusterViews(t *testing.T) {
 	}
 }
 
+func TestBuildMultigatewayDeployment_PostgresProxy(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = multigresv1alpha1.AddToScheme(scheme)
+
+	tests := map[string]struct {
+		cfg  *multigresv1alpha1.PostgresProxyConfig
+		want []string // proxy args expected, nil for none
+	}{
+		// Cells written before the field existed, and clusters that set
+		// nothing, keep their args so older gateway images keep starting.
+		"nil config emits no flag":   {cfg: nil},
+		"empty config emits no flag": {cfg: &multigresv1alpha1.PostgresProxyConfig{}},
+		"offload off emits no flag": {
+			cfg: &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(false)},
+		},
+		"offload on": {
+			cfg:  &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(true)},
+			want: []string{"--pg-tls-offload"},
+		},
+		"offload and trusted proxies": {
+			cfg: &multigresv1alpha1.PostgresProxyConfig{
+				TLSOffload:   ptr.To(true),
+				TrustedCIDRs: []string{"10.0.0.10/32", "fd00::10/128"},
+			},
+			want: []string{
+				"--pg-tls-offload",
+				"--pg-trusted-proxy-cidrs=10.0.0.10/32,fd00::10/128",
+			},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cellObj := &multigresv1alpha1.Cell{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-postgres-proxy",
+					Namespace: "default",
+					Labels:    map[string]string{"multigres.com/cluster": "test-cluster"},
+				},
+				Spec: multigresv1alpha1.CellSpec{
+					Name:           "zone-postgres-proxy",
+					CertCommonName: "db.example.com",
+					PostgresProxy:  tt.cfg,
+				},
+			}
+			deploy, err := BuildMultigatewayDeployment(cellObj, scheme)
+			if err != nil {
+				t.Fatalf("BuildMultigatewayDeployment failed: %v", err)
+			}
+			args := deploy.Spec.Template.Spec.Containers[0].Args
+			var got []string
+			for _, arg := range args {
+				if arg == "--pg-tls-offload" || strings.HasPrefix(arg, "--pg-trusted-proxy-cidrs") {
+					got = append(got, arg)
+				}
+			}
+			assert.Equal(t, tt.want, got)
+			assert.Contains(t, args, "--pg-tls-cert-file")
+		})
+	}
+}
+
 func TestBuildMultigatewayDeployment_TopoClientTLS(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = multigresv1alpha1.AddToScheme(scheme)
@@ -2659,4 +2721,46 @@ func TestBuildMultigatewayDeployment_TopoClientTLS(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestBuildMultigatewayDeployment_TableGroupDDL(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = multigresv1alpha1.AddToScheme(scheme)
+
+	for name, tt := range map[string]struct {
+		annotations map[string]string
+		want        []string
+	}{
+		"opted in emits --enable-tablegroup-ddl=true": {
+			annotations: map[string]string{multigresv1alpha1.AnnotationDynamicTableGroups: "true"},
+			want:        []string{"--enable-tablegroup-ddl=true"},
+		},
+		"no annotation emits no flag": {},
+		"other value emits no flag": {
+			annotations: map[string]string{multigresv1alpha1.AnnotationDynamicTableGroups: "false"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cellObj := &multigresv1alpha1.Cell{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test-tablegroup-ddl",
+					Namespace:   "default",
+					Labels:      map[string]string{"multigres.com/cluster": "test-cluster"},
+					Annotations: tt.annotations,
+				},
+				Spec: multigresv1alpha1.CellSpec{Name: "zone1"},
+			}
+			deploy, err := BuildMultigatewayDeployment(cellObj, scheme)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, arg := range deploy.Spec.Template.Spec.Containers[0].Args {
+				if strings.HasPrefix(arg, "--enable-tablegroup-ddl") {
+					got = append(got, arg)
+				}
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }

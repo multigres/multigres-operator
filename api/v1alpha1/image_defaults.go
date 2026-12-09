@@ -5,25 +5,25 @@ package v1alpha1
 const (
 	// DefaultPostgresImage is the default container image for PostgreSQL instances.
 	// Uses the pgctld image which bundles PostgreSQL, pgctld, and pgbackrest.
-	DefaultPostgresImage = "ghcr.io/multigres/pgctld@sha256:54f1217a5bd9bd7717b0d88c026634a287a51636ee0b945e6a521c66cfafd428"
+	DefaultPostgresImage = "ghcr.io/multigres/pgctld@sha256:511032bc06c10c4cd1d37dc64febf43045fc59fbd5630f604e90c1eed68721ef"
 
 	// DefaultEtcdImage is the default container image for the managed Etcd cluster.
 	DefaultEtcdImage = "gcr.io/etcd-development/etcd:v3.6.7"
 
 	// DefaultMultiadminImage is the default container image for the Multiadmin component.
-	DefaultMultiadminImage = "ghcr.io/multigres/multigres@sha256:04f8c103ba4d30c6418861f3adba52608b559fcf707a933e3893697444e3a933"
+	DefaultMultiadminImage = "ghcr.io/multigres/multigres@sha256:983a9977473d616ece058d530b970eff77f40711ed38904584f4077913126db3"
 
 	// DefaultMultiadminWebImage is the default container image for the MultiadminWeb component.
-	DefaultMultiadminWebImage = "ghcr.io/multigres/multiadmin-web@sha256:e7e0db07875fa37223463ad3875ed714204240b3560ef5a77e9ec73aa1d9b8eb"
+	DefaultMultiadminWebImage = "ghcr.io/multigres/multiadmin-web@sha256:57ad3aabe278f60f18c2c62e261100b6ec7ab2ceb76c3c184c237093fe9eae73"
 
 	// DefaultMultiorchImage is the default container image for the Multiorch component.
-	DefaultMultiorchImage = "ghcr.io/multigres/multigres@sha256:04f8c103ba4d30c6418861f3adba52608b559fcf707a933e3893697444e3a933"
+	DefaultMultiorchImage = "ghcr.io/multigres/multigres@sha256:983a9977473d616ece058d530b970eff77f40711ed38904584f4077913126db3"
 
 	// DefaultMultipoolerImage is the default container image for the Multipooler component.
-	DefaultMultipoolerImage = "ghcr.io/multigres/multigres@sha256:04f8c103ba4d30c6418861f3adba52608b559fcf707a933e3893697444e3a933"
+	DefaultMultipoolerImage = "ghcr.io/multigres/multigres@sha256:983a9977473d616ece058d530b970eff77f40711ed38904584f4077913126db3"
 
 	// DefaultMultigatewayImage is the default container image for the Multigateway component.
-	DefaultMultigatewayImage = "ghcr.io/multigres/multigres@sha256:04f8c103ba4d30c6418861f3adba52608b559fcf707a933e3893697444e3a933"
+	DefaultMultigatewayImage = "ghcr.io/multigres/multigres@sha256:983a9977473d616ece058d530b970eff77f40711ed38904584f4077913126db3"
 
 	// DefaultPostgresExporterImage is the default container image for postgres_exporter sidecars.
 	DefaultPostgresExporterImage = "quay.io/prometheuscommunity/postgres-exporter:v0.20.1"

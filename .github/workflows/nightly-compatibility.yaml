@@ -47,6 +47,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read # Read prior canary runs and green-state artifacts.
+      contents: read # Detect suite availability on diagnostic operator refs.
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
       short-sha: ${{ steps.resolve.outputs.short_sha }}
@@ -56,6 +57,7 @@ jobs:
       nightly-run-attempt: ${{ steps.resolve.outputs.nightly_run_attempt }}
       last-green-sha: ${{ steps.last-green.outputs.sha }}
       should-run: ${{ steps.gate.outputs.should_run }}
+      e2e-matrix: ${{ steps.suites.outputs.matrix }}
       multigres-image: ${{ steps.resolve.outputs.multigres_image }}
       pgctld-image: ${{ steps.resolve.outputs.pgctld_image }}
       multiadmin-web-image: ${{ steps.resolve.outputs.multiadmin_web_image }}
@@ -223,6 +225,42 @@ jobs:
           fi
           echo "should_run=$should_run" >> "$GITHUB_OUTPUT"
 
+      - name: Select compatibility suites
+        id: suites
+        if: steps.gate.outputs.should_run == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          OPERATOR_SHA: ${{ steps.resolve.outputs.operator_sha }}
+          DIAGNOSTIC: ${{ github.event_name == 'workflow_dispatch' && !inputs.promote }}
+        with:
+          script: |
+            const include = [
+              { suite: 'shared', mode: 'shared', 'test-spec': '' },
+              { suite: 'minigres', mode: 'dedicated', 'test-spec': 'minigres' },
+            ];
+            const proxySuite = {
+              suite: 'postgresproxy', mode: 'dedicated', 'test-spec': 'postgresproxy',
+              'qualification-test': 'TestPostgresProxy',
+            };
+            // Scheduled and promotion runs always require the proxy suite.
+            // Diagnostic runs can use an operator revision that predates it.
+            if (process.env.DIAGNOSTIC === 'true') {
+              try {
+                await github.rest.repos.getContent({
+                  ...context.repo,
+                  path: 'test/e2e/dedicated/postgresproxy',
+                  ref: process.env.OPERATOR_SHA,
+                });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                core.info('The selected diagnostic operator revision has no PostgreSQL proxy suite.');
+                core.setOutput('matrix', { include });
+                return;
+              }
+            }
+            include.push(proxySuite);
+            core.setOutput('matrix', { include });
+
       - name: Record skipped duplicate or stale request
         if: steps.gate.outputs.should_run == 'false'
         env:
@@ -335,14 +373,7 @@ jobs:
     name: Canary e2e (${{ matrix.suite }})
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - suite: shared
-            mode: shared
-            test-spec: ''
-          - suite: minigres
-            mode: dedicated
-            test-spec: minigres
+      matrix: ${{ fromJSON(needs.resolve.outputs.e2e-matrix) }}
     needs: [resolve, preflight]
     if: needs.preflight.result == 'success'
     permissions:
@@ -353,6 +384,7 @@ jobs:
       timeout-minutes: 60
       mode: ${{ matrix.mode }}
       test-spec: ${{ matrix.test-spec }}
+      qualification-test: ${{ matrix.qualification-test || '' }}
       postgres-image: ${{ needs.preflight.outputs.pgctld-image }}
       multiadmin-image: ${{ needs.preflight.outputs.multigres-image }}
       multiadmin-web-image: ${{ needs.preflight.outputs.multiadmin-web-image }}
@@ -582,7 +614,7 @@ jobs:
       # An App token triggers PR checks; PRs authored with GITHUB_TOKEN do not.
       - name: Generate promotion App token
         id: token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.MULTIGRES_BOT_APP_ID }}
           private-key: ${{ secrets.MULTIGRES_BOT_APP_PRIVATE_KEY }}

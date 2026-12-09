@@ -21,6 +21,11 @@ description: >-
   Converts `go test -json` output to JUnit XML when an existing JUnit file is
   not supplied.
 
+  Trunk accepts uploads only from multigres/multigres-operator. In any other
+  repository, for example a private mirror or a fork, the action skips the
+  upload. When quarantine is allowed, it also fails if the test step did not
+  succeed. Trunk quarantine does not apply there.
+
 inputs:
   junit-paths:
     description: >-
@@ -79,6 +84,7 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/prepare-junit.sh"
 
     - name: Upload to Trunk
+      if: ${{ github.repository == 'multigres/multigres-operator' }}
       uses: trunk-io/analytics-uploader@a86313c7029d22e6ea2d5c346060a224d90053dc # v2.1.6
       with:
         junit-paths: ${{ steps.prepare.outputs.junit-paths }}
@@ -89,3 +95,16 @@ runs:
         variant: ${{ inputs.variant }}
         previous-step-outcome: ${{ steps.prepare.outputs.previous-step-outcome }}
 
+    # With quarantine allowed, the Trunk upload step is the gate for the job:
+    # the test step has continue-on-error, and the uploader decides if the job
+    # fails. Outside multigres/multigres-operator that step is skipped, so this
+    # step keeps the gate. The job fails unless the test step succeeded. An
+    # empty outcome is already changed to "failure" by the prepare step.
+    - name: Fail when tests did not pass without Trunk
+      if: ${{ github.repository != 'multigres/multigres-operator' && inputs.allow-quarantine == 'true' && steps.prepare.outputs.previous-step-outcome != 'success' }}
+      shell: bash
+      env:
+        PREV_OUTCOME: ${{ steps.prepare.outputs.previous-step-outcome }}
+      run: |
+        echo "::error::The test step outcome was '${PREV_OUTCOME}'. The Trunk upload is skipped outside multigres/multigres-operator, so the job fails."
+        exit 1

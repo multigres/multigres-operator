@@ -671,7 +671,7 @@ giving you the complete narrative of what happened.
 
 ## 7. Grafana Dashboards
 
-Three pre-provisioned dashboards give you at-a-glance monitoring.
+Four dashboards are pre-provisioned in Grafana.
 
 ### 7.1 Multigres Operator Overview
 
@@ -759,7 +759,11 @@ This dashboard shows telemetry from the **data plane components** (multigateway,
 
 > **Note:** Panels with exemplars enabled support clicking data points to jump directly to Tempo traces.
 
-### 7.4 Cross-Linking
+### 7.4 Multigres TopoServers
+
+Open [Multigres TopoServers](http://localhost:3000/d/multigres-toposervers) and select a **TopoServer**. The dashboard shows etcd member and leader health, Raft proposals, backend quota usage, disk and peer latency, and replica counts reported by the operator.
+
+### 7.5 Cross-Linking
 
 The dashboards are pre-wired with **Prometheus → Tempo cross-linking**:
 

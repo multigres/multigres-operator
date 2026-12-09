@@ -135,6 +135,35 @@ func TestBuildCell(t *testing.T) {
 		}
 	})
 
+	t.Run("Propagates PostgresProxy", func(t *testing.T) {
+		clusterWithProxy := cluster.DeepCopy()
+		clusterWithProxy.Spec.PostgresProxy = &multigresv1alpha1.PostgresProxyConfig{
+			TLSOffload:   ptr.To(true),
+			TrustedCIDRs: []string{"10.0.0.0/8"},
+		}
+
+		got, err := BuildCell(
+			clusterWithProxy,
+			cellCfg,
+			gatewaySpec,
+			noGatewayPlacement,
+			localTopoSpec,
+			globalTopoRef,
+			allCells,
+			scheme,
+		)
+		if err != nil {
+			t.Fatalf("BuildCell() error = %v", err)
+		}
+		if !reflect.DeepEqual(got.Spec.PostgresProxy, clusterWithProxy.Spec.PostgresProxy) {
+			t.Fatalf(
+				"PostgresProxy = %#v, want propagated %#v",
+				got.Spec.PostgresProxy,
+				clusterWithProxy.Spec.PostgresProxy,
+			)
+		}
+	})
+
 	t.Run("Propagates Mode", func(t *testing.T) {
 		liteCluster := cluster.DeepCopy()
 		liteCluster.Spec.Mode = multigresv1alpha1.ModeLite

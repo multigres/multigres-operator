@@ -80,6 +80,23 @@ func TestBuildTableGroup(t *testing.T) {
 		}
 	})
 
+	t.Run("Propagates PostgresProxy", func(t *testing.T) {
+		c := cluster.DeepCopy()
+		c.Spec.Mode = multigresv1alpha1.ModeLite
+		c.Spec.PostgresProxy = &multigresv1alpha1.PostgresProxyConfig{
+			TLSOffload:   ptr.To(true),
+			TrustedCIDRs: []string{"10.0.0.0/8"},
+		}
+		tgCfg := &multigresv1alpha1.TableGroupConfig{Name: "tg-proxy"}
+		got, err := BuildTableGroup(c, dbCfg, tgCfg, nil, globalTopoRef, scheme)
+		if err != nil {
+			t.Fatalf("BuildTableGroup() error = %v", err)
+		}
+		if !reflect.DeepEqual(got.Spec.PostgresProxy, c.Spec.PostgresProxy) {
+			t.Errorf("PostgresProxy = %#v, want %#v", got.Spec.PostgresProxy, c.Spec.PostgresProxy)
+		}
+	})
+
 	t.Run("Propagates Mode", func(t *testing.T) {
 		c := cluster.DeepCopy()
 		c.Spec.Mode = multigresv1alpha1.ModeLite

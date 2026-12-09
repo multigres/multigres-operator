@@ -12370,6 +12370,49 @@ spec:
                 - key
                 - name
                 type: object
+              postgresProxy:
+                description: |-
+                  PostgresProxy configures how multigateway treats PostgreSQL connections
+                  forwarded by a proxy that sends PROXY protocol v2 headers. It applies
+                  to the multigateway Deployments in distributed mode and to the
+                  minigres pod in Lite mode. Changing it restarts those pods.
+
+                  The runtime must include multigres commit 3a88c5e6 or later: the
+                  multigateway image in distributed mode, the multipooler image in Lite
+                  mode. Older binaries exit on the unknown flags, so upgrade that image
+                  before setting tlsOffload or trustedCIDRs. This includes clusters that
+                  hold an older image set under the lazy image update policy.
+                properties:
+                  tlsOffload:
+                    description: |-
+                      TLSOffload lets multigateway accept a TLS handshake without the
+                      "postgresql" ALPN protocol after a PROXY v2 header that supplies a
+                      client address (--pg-tls-offload). A proxy that answers the client's
+                      SSLRequest itself and forwards the TLS bytes needs it for clients that
+                      send no ALPN. Multigateway still terminates TLS and authenticates the
+                      client. Requires certCommonName and at least one trustedCIDRs entry.
+                      Default: false.
+                    type: boolean
+                  trustedCIDRs:
+                    description: |-
+                      TrustedCIDRs restricts which TCP peers may send a PROXY v2 header
+                      (--pg-trusted-proxy-cidrs), in CIDR notation. At least one entry is
+                      required when tlsOffload is enabled. Otherwise, an empty list leaves
+                      header acceptance to the runtime default, which trusts any TCP peer.
+                      Write IPv4 octets and prefix lengths without leading zeros.
+                    items:
+                      format: cidr
+                      pattern: ^([0-9A-Fa-f:]+|([0-9A-Fa-f:]*:)?(0|[1-9][0-9]{0,2})([.](0|[1-9][0-9]{0,2})){3})/(0|[1-9][0-9]{0,2})$
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+                x-kubernetes-validations:
+                - message: postgresProxy.tlsOffload requires at least one trustedCIDRs
+                    entry
+                  rule: '!has(self.tlsOffload) || !self.tlsOffload || (has(self.trustedCIDRs)
+                    && size(self.trustedCIDRs) > 0)'
               postgresSuperuser:
                 default: postgres
                 description: |-
@@ -12487,6 +12530,10 @@ spec:
             - message: lite mode requires exactly one cluster cell
               rule: '!has(self.mode) || self.mode != ''lite'' || size(self.cells)
                 == 1'
+            - message: postgresProxy.tlsOffload requires certCommonName
+              rule: '!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload)
+                || !self.postgresProxy.tlsOffload || (has(self.certCommonName) &&
+                size(self.certCommonName) > 0)'
           status:
             description: MultigresClusterStatus defines the observed state.
             properties:

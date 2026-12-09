@@ -17,6 +17,9 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"slices"
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -191,6 +194,62 @@ type TopoTLSConfig struct {
 // is safe to call on a nil receiver.
 func (c *TopoTLSConfig) IsEnabled() bool {
 	return c != nil && c.Enabled != nil && *c.Enabled
+}
+
+// PostgresProxyConfig configures how multigateway's PostgreSQL listeners treat
+// connections that arrive through a proxy sending PROXY protocol v2 headers.
+// Multigateway reads such a header whether or not this block is set. The
+// fields restrict which peers may send one and what a trusted header permits.
+// +kubebuilder:validation:XValidation:rule="!has(self.tlsOffload) || !self.tlsOffload || (has(self.trustedCIDRs) && size(self.trustedCIDRs) > 0)",message="postgresProxy.tlsOffload requires at least one trustedCIDRs entry"
+type PostgresProxyConfig struct {
+	// TLSOffload lets multigateway accept a TLS handshake without the
+	// "postgresql" ALPN protocol after a PROXY v2 header that supplies a
+	// client address (--pg-tls-offload). A proxy that answers the client's
+	// SSLRequest itself and forwards the TLS bytes needs it for clients that
+	// send no ALPN. Multigateway still terminates TLS and authenticates the
+	// client. Requires certCommonName and at least one trustedCIDRs entry.
+	// Default: false.
+	// +optional
+	TLSOffload *bool `json:"tlsOffload,omitempty"`
+
+	// TrustedCIDRs restricts which TCP peers may send a PROXY v2 header
+	// (--pg-trusted-proxy-cidrs), in CIDR notation. At least one entry is
+	// required when tlsOffload is enabled. Otherwise, an empty list leaves
+	// header acceptance to the runtime default, which trusts any TCP peer.
+	// Write IPv4 octets and prefix lengths without leading zeros.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Format=cidr
+	// +kubebuilder:validation:items:Pattern=`^([0-9A-Fa-f:]+|([0-9A-Fa-f:]*:)?(0|[1-9][0-9]{0,2})([.](0|[1-9][0-9]{0,2})){3})/(0|[1-9][0-9]{0,2})$`
+	TrustedCIDRs []string `json:"trustedCIDRs,omitempty"`
+}
+
+// TLSOffloadEnabled reports whether TLS offload is enabled. It is safe to call
+// on a nil receiver.
+func (c *PostgresProxyConfig) TLSOffloadEnabled() bool {
+	return c != nil && c.TLSOffload != nil && *c.TLSOffload
+}
+
+// Args returns the multigateway flags for c, or nil when c sets nothing. Each
+// flag is emitted only when set: gateway images older than multigres 3a88c5e6
+// reject both flags at startup, so emitting an explicit default would
+// crash-loop every cluster pinned to such an image. TrustedCIDRs is a set, so
+// the CIDRs are sorted: reordering the list must not roll the gateway or
+// replace the Lite pod.
+func (c *PostgresProxyConfig) Args() []string {
+	if c == nil {
+		return nil
+	}
+	var args []string
+	if c.TLSOffloadEnabled() {
+		args = append(args, "--pg-tls-offload")
+	}
+	if len(c.TrustedCIDRs) > 0 {
+		cidrs := slices.Sorted(slices.Values(c.TrustedCIDRs))
+		args = append(args, "--pg-trusted-proxy-cidrs="+strings.Join(cidrs, ","))
+	}
+	return args
 }
 
 // ContainerConfig defines generic container configuration.

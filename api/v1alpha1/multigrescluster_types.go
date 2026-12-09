@@ -77,6 +77,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(self.topoTLS) == has(oldSelf.topoTLS) && (!has(self.topoTLS) || self.topoTLS == oldSelf.topoTLS)",message="topoTLS is immutable and can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="has(self.mode) == has(oldSelf.mode) && (!has(self.mode) || self.mode == oldSelf.mode)",message="mode is immutable and can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode != 'lite' || size(self.cells) == 1",message="lite mode requires exactly one cluster cell"
+// +kubebuilder:validation:XValidation:rule="!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload) || !self.postgresProxy.tlsOffload || (has(self.certCommonName) && size(self.certCommonName) > 0)",message="postgresProxy.tlsOffload requires certCommonName"
 type MultigresClusterSpec struct {
 	// Mode selects how the cluster runs. Empty runs multigateway Deployments,
 	// multiorch and a cohort of pool pods per shard. "lite" runs one pod that
@@ -221,6 +222,19 @@ type MultigresClusterSpec struct {
 	// When empty, public PostgreSQL connections use no TLS.
 	// +optional
 	CertCommonName string `json:"certCommonName,omitempty"`
+
+	// PostgresProxy configures how multigateway treats PostgreSQL connections
+	// forwarded by a proxy that sends PROXY protocol v2 headers. It applies
+	// to the multigateway Deployments in distributed mode and to the
+	// minigres pod in Lite mode. Changing it restarts those pods.
+	//
+	// The runtime must include multigres commit 3a88c5e6 or later: the
+	// multigateway image in distributed mode, the multipooler image in Lite
+	// mode. Older binaries exit on the unknown flags, so upgrade that image
+	// before setting tlsOffload or trustedCIDRs. This includes clusters that
+	// hold an older image set under the lazy image update policy.
+	// +optional
+	PostgresProxy *PostgresProxyConfig `json:"postgresProxy,omitempty"`
 
 	// IssuerName is the cert-manager ClusterIssuer used for TLS certificates
 	// created by this cluster. When empty, defaults to the Supabase issuer.
