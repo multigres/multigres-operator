@@ -68,6 +68,11 @@ type MultigresClusterReconciler struct {
 	// the immediate strategy.
 	Images images.Config
 
+	// DefaultPostgresProxyTrustedCIDRs applies to clusters whose
+	// spec.postgresProxy lists no trusted CIDRs. Empty leaves those clusters
+	// as they are.
+	DefaultPostgresProxyTrustedCIDRs []string
+
 	// CreateTopoStore overrides the default topology store factory for testing.
 	CreateTopoStore func(multigresv1alpha1.GlobalTopoServerRef) (topoclient.Store, error)
 
@@ -262,6 +267,17 @@ func (r *MultigresClusterReconciler) Reconcile(
 			"Warning",
 			"FailedApply",
 			"Failed to resolve component images: %v",
+			err,
+		)
+		return ctrl.Result{}, err
+	}
+	if err := r.resolvePostgresProxy(cluster); err != nil {
+		l.Error(err, "Failed to resolve PostgreSQL proxy settings")
+		r.Recorder.Eventf(
+			cluster,
+			"Warning",
+			"FailedApply",
+			"Failed to resolve PostgreSQL proxy settings: %v",
 			err,
 		)
 		return ctrl.Result{}, err
