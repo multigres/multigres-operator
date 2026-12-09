@@ -17,12 +17,12 @@ External artifacts:
 
 | Path | Purpose |
 |:---|:---|
-| `config/monitoring/prometheus-rules.yaml` | PrometheusRule alerts (11 rules) |
+| `config/monitoring/prometheus-rules.yaml` | PrometheusRule alerts (13 rules) |
 | `config/monitoring/grafana-dashboard-operator.json` | Operator health dashboard |
 | `config/monitoring/grafana-dashboard-cluster.json` | Per-cluster topology dashboard |
 | `config/monitoring/grafana-dashboard-data-plane.json` | Data-plane operations dashboard |
 | `config/monitoring/kustomization.yaml` | Assembles dashboards into ConfigMap for Grafana sidecar |
-| `docs/monitoring/runbooks/*.md` | Alert runbooks (11 files) |
+| `docs/monitoring/runbooks/*.md` | Alert runbooks (13 files) |
 
 ---
 
@@ -54,6 +54,20 @@ multigres_operator_cluster_info{phase!="Healthy"} == 1
 ```
 
 When the phase changes, `SetClusterInfo` calls `DeletePartialMatch` first to clean up the old phase label, preventing stale series with the old phase from lingering.
+
+### Deletion Waits
+
+`multigres_operator_deletion_wait_start_timestamp_seconds` (labels `cluster`, `namespace`, `parent`, `kind`, `name`) holds the Unix start time of each wait a parent has on a child. The MultigresCluster publishes `kind="Cell"` and `kind="TableGroup"`, the TableGroup publishes `kind="Shard"`, and the Shard publishes `kind="Pod"` for in-flight pool-pod drains. Age is `time()` minus the value.
+
+Parents call `ReplaceDeletionWaits(parent, namespace, kind, waits)` with the full set of waits they see on each pass. It sets every current wait and deletes the series of waits that ended, so a finished wait never lingers. The Shard publishes its Pod waits before the reconcile gate, so a paused Shard still drops waits for pods that are gone. `ForgetCluster`, `ForgetTableGroup`, and `ForgetShard` remove a deleted parent's series.
+
+The same flow emits these events:
+
+| Reason | Type | Object | Emitted when |
+|:---|:---|:---|:---|
+| `DeletionBlocked` | Warning | MultigresCluster or TableGroup | A child has been pending deletion for longer than `handshake.EscalationTimeout` (15m). The parent also sets `DeletionBlocked=True` |
+| `DeletionUnblocked` | Normal | MultigresCluster or TableGroup | No child is overdue any longer and the condition was removed |
+| `DrainTimeout` | Warning | Shard | A pod drain passed `drain.DrainTimeout` (5m) and was forced to `ready-for-deletion`. `drain_operations_total{result="timeout"}` increments once |
 
 ### Adding New Metrics
 
@@ -218,12 +232,12 @@ This enables "click log → view trace" in Grafana when Loki and Tempo are conne
 
 ## Alerts & Runbooks
 
-The 11 PrometheusRule alerts in `config/monitoring/prometheus-rules.yaml` are grouped by signal type:
+The 13 PrometheusRule alerts in `config/monitoring/prometheus-rules.yaml` are grouped by signal type:
 
 | Category | Alerts |
 |:---|:---|
 | **Errors** | `MultigresClusterReconcileErrors`, `MultigresClusterDegraded`, `MultigresCellGatewayUnavailable`, `MultigresShardPoolDegraded`, `MultigresWebhookErrors` |
-| **Backup & Drain** | `MultigresBackupStale`, `MultigresRollingUpdateStuck`, `MultigresPoolPodsStuck`, `MultigresDrainTimeout` |
+| **Backup & Drain** | `MultigresBackupStale`, `MultigresRollingUpdateStuck`, `MultigresPoolPodsStuck`, `MultigresDrainTimeout`, `MultigresDrainStuck`, `MultigresDeletionBlocked` |
 | **Latency** | `MultigresReconcileSlow` |
 | **Saturation** | `MultigresControllerSaturated` |
 

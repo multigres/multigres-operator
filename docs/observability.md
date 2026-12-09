@@ -65,7 +65,9 @@ kubectl apply -f config/monitoring/prometheus-rules.yaml
 | [`MultigresBackupStale`](monitoring/runbooks/MultigresBackupStale.md) | warning | Most recent backup older than 24 hours (30m) |
 | [`MultigresRollingUpdateStuck`](monitoring/runbooks/MultigresRollingUpdateStuck.md) | warning | Rolling update in progress for >30m |
 | [`MultigresPoolPodsStuck`](monitoring/runbooks/MultigresPoolPodsStuck.md) | warning | Pool pods not Ready for >15m although their zone has Ready nodes that could run them |
-| [`MultigresDrainTimeout`](monitoring/runbooks/MultigresDrainTimeout.md) | warning | Drain operations timing out (10m) |
+| [`MultigresDrainTimeout`](monitoring/runbooks/MultigresDrainTimeout.md) | warning | A pod drain timed out in the last 15m, including the first one |
+| [`MultigresDrainStuck`](monitoring/runbooks/MultigresDrainStuck.md) | warning | A pool-pod drain has been in flight for >15m |
+| [`MultigresDeletionBlocked`](monitoring/runbooks/MultigresDeletionBlocked.md) | warning | A Cell, TableGroup, or Shard has been pending deletion for >15m |
 
 Each alert links to a dedicated runbook with investigation steps, PromQL queries, and remediation actions.
 
