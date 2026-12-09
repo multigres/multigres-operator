@@ -65,8 +65,11 @@ jobs:
             echo "result=$result"
           } >> "$GITHUB_OUTPUT"
 
+      # A repository without code scanning, for example a private mirror or a
+      # fork, sets DISABLE_SARIF_UPLOAD to "true". The scan result is still
+      # reported by the next step.
       - name: Upload SARIF file
-        if: ${{ steps.scan.outputs.sarif_valid == 'true' }}
+        if: ${{ steps.scan.outputs.sarif_valid == 'true' && vars.DISABLE_SARIF_UPLOAD != 'true' }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: govulncheck.sarif
