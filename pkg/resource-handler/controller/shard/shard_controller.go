@@ -167,13 +167,15 @@ func (r *ShardReconciler) Reconcile(
 		return ctrl.Result{}, err
 	}
 	r.synced.Observe(shard, shard.Status.ObservedGeneration)
+	// Before the gate: it only reads pods, and a paused Shard must not keep
+	// publishing waits for pods that are gone.
+	r.observePodDrains(ctx, shard)
 
 	// Backstop for the event filter: a RequeueAfter scheduled before the label
 	// went on still reaches here.
 	if gated, err := r.Gate.Gated(ctx, r.Client, shard); gated || err != nil {
 		return ctrl.Result{}, err
 	}
-	r.observePodDrains(ctx, shard)
 
 	// Finalizer gates deletion so PVCs can be detached + labelled orphan
 	// before Kubernetes cascade-GC fires.
