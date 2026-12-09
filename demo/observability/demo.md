@@ -270,6 +270,9 @@ Normal    Applied       tablegroup/minimal-postgres-default  Applied Shard minim
 | `PendingDeletion` | Normal | Shard entered PendingDeletion flow |
 | `DrainStarted` | Normal | Graceful drain initiated for a pod |
 | `DrainCompleted` | Normal | Pod drain completed successfully |
+| `DrainTimeout` | Warning | Pod drain exceeded 5 min; forced ready-for-deletion |
+| `DeletionBlocked` | Warning | A child pending deletion is not ready after 15 min |
+| `DeletionUnblocked` | Normal | No child pending deletion is overdue any longer |
 | `ReadyForDeletion` | Normal | All pods drained; safe to delete |
 | `StuckTerminating` | Warning | Pod stuck in Terminating state; force-deleted |
 
@@ -339,6 +342,7 @@ Defined in `pkg/monitoring/metrics.go` and set by `pkg/monitoring/recorder.go`.
 | `multigres_operator_last_backup_age_seconds` | Gauge | `cluster`, `shard`, `namespace` | Age of the most recent completed backup |
 | `multigres_operator_drain_operations_total` | Counter | `cluster`, `shard`, `result` | Total graceful pod drain operations |
 | `multigres_operator_rolling_update_in_progress` | Gauge | `cluster`, `shard`, `pool`, `cell`, `namespace` | Whether a rolling update is active (0/1) |
+| `multigres_operator_deletion_wait_start_timestamp_seconds` | Gauge | `cluster`, `namespace`, `parent`, `kind`, `name` | Start time of a pending child deletion or in-flight pool-pod drain; removed when the wait ends |
 
 #### Framework metrics
 
@@ -798,7 +802,7 @@ consumes this CRD — no manual rule file configuration needed.
 
 Verify the rules are loaded at http://localhost:9090/alerts.
 
-The rules define ten alerts:
+The rules include these alerts:
 
 | Alert | Severity | `for` | Condition |
 |-------|----------|-------|-----------|
@@ -809,7 +813,9 @@ The rules define ten alerts:
 | `MultigresWebhookErrors` | warning | 5m | Webhook error rate > 0 |
 | `MultigresBackupStale` | warning | 30m | Backup age > 24 hours |
 | `MultigresRollingUpdateStuck` | warning | 30m | Rolling update in progress > 30 min |
-| `MultigresDrainTimeout` | warning | 10m | Drain timeout rate > 0 |
+| `MultigresDrainTimeout` | warning | none | Any drain timeout in the last 15 min, including the first |
+| `MultigresDrainStuck` | warning | 1m | Pool-pod drain in flight > 15 min |
+| `MultigresDeletionBlocked` | warning | 1m | Cell, TableGroup, or Shard pending deletion > 15 min |
 | `MultigresReconcileSlow` | warning | 5m | p99 reconcile duration > 30s |
 | `MultigresControllerSaturated` | warning | 10m | Work queue depth > 50 |
 

@@ -304,7 +304,7 @@ structured logging.
 
 ### Prometheus metrics
 
-The operator exposes 12 custom metrics plus standard controller-runtime
+The operator exposes these custom metrics plus standard controller-runtime
 metrics:
 
 | Metric | Type | Description |
@@ -322,13 +322,14 @@ metrics:
 | `multigres_operator_last_backup_age_seconds` | Gauge | Time since last backup per shard |
 | `multigres_operator_drain_operations_total` | Counter | Drain operations by outcome |
 | `multigres_operator_rolling_update_in_progress` | Gauge | Active rolling updates |
+| `multigres_operator_deletion_wait_start_timestamp_seconds` | Gauge | Start time of each pending child deletion and in-flight pool-pod drain |
 
 A `ServiceMonitor` scrapes the `/metrics` endpoint over HTTPS with bearer
 token authentication.
 
 ### Alerting rules
 
-10 PrometheusRule alerts with dedicated runbooks:
+13 PrometheusRule alerts with dedicated runbooks:
 
 | Alert | Severity | Description |
 |:------|:---------|:------------|
@@ -340,7 +341,9 @@ token authentication.
 | `MultigresBackupStale` | warning | Backup age > 24 hours for 30m |
 | `MultigresRollingUpdateStuck` | warning | Rolling update in progress > 30m |
 | `MultigresPoolPodsStuck` | warning | Pool pods not Ready for 15m with a Ready node available |
-| `MultigresDrainTimeout` | warning | Drain timeout rate > 0 for 10m |
+| `MultigresDrainTimeout` | warning | Any drain timeout in the last 15m, including the first |
+| `MultigresDrainStuck` | warning | Pool-pod drain in flight > 15m |
+| `MultigresDeletionBlocked` | warning | Cell, TableGroup, or Shard pending deletion > 15m |
 | `MultigresReconcileSlow` | warning | p99 reconcile latency > 30s for 5m |
 | `MultigresControllerSaturated` | warning | Work queue depth > 50 for 10m |
 
@@ -383,7 +386,8 @@ Events emitted for major lifecycle transitions:
 
 - Resource creation/update (Normal: Applied)
 - Topology errors (Warning: TopologyError)
-- Drain progression (DrainStarted, DrainCompleted)
+- Drain progression (DrainStarted, DrainCompleted, Warning: DrainTimeout)
+- Stuck graceful deletion (Warning: DeletionBlocked, Normal: DeletionUnblocked)
 - Certificate rotation (Normal: CertificateRotated)
 - Scale-down blocked (Warning: ScaleDownBlocked)
 
