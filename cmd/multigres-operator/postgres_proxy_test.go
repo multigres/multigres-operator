@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -23,6 +25,11 @@ func TestParseTrustedCIDRs(t *testing.T) {
 		},
 		"bare address":   {value: "10.0.0.1", wantErr: true},
 		"not an address": {value: "10.0.0.0/8,edge", wantErr: true},
+		"leading zero":   {value: "10.0.0.0/08", wantErr: true},
+		"duplicate":      {value: "fd00::/8,fd00::/8", wantErr: true},
+		"same network":   {value: "10.0.0.0/8,10.1.2.3/8", wantErr: true},
+		"at the limit":   {value: cidrList(32), want: strings.Split(cidrList(32), ",")},
+		"over the limit": {value: cidrList(33), wantErr: true},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -36,4 +43,13 @@ func TestParseTrustedCIDRs(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// cidrList returns n distinct /24 networks, comma-separated.
+func cidrList(n int) string {
+	cidrs := make([]string, n)
+	for i := range cidrs {
+		cidrs[i] = fmt.Sprintf("10.0.%d.0/24", i)
+	}
+	return strings.Join(cidrs, ",")
 }

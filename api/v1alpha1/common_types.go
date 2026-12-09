@@ -225,6 +225,10 @@ type PostgresProxyConfig struct {
 	TrustedCIDRs []string `json:"trustedCIDRs,omitempty"`
 }
 
+// MaxTrustedCIDRs is the most entries PostgresProxyConfig.TrustedCIDRs may hold.
+// It must match the MaxItems marker on that field.
+const MaxTrustedCIDRs = 32
+
 // TLSOffloadEnabled reports whether TLS offload is enabled. It is safe to call
 // on a nil receiver.
 func (c *PostgresProxyConfig) TLSOffloadEnabled() bool {
