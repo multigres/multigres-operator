@@ -123,17 +123,52 @@ spec:
             runbook_url: "https://github.com/multigres/multigres-operator/blob/main/docs/monitoring/runbooks/MultigresPoolPodsStuck.md"
 
         - alert: MultigresDrainTimeout
-          expr: rate(multigres_operator_drain_operations_total{result="timeout"}[5m]) > 0
-          for: 10m
+          # The second term catches a timeout series that first appeared at 1
+          # (a shard's first timeout, or a replaced operator pod), which
+          # increase() cannot see.
+          expr: |
+            increase(multigres_operator_drain_operations_total{result="timeout"}[15m]) > 0
+            or (multigres_operator_drain_operations_total{result="timeout"}
+                unless last_over_time(multigres_operator_drain_operations_total{result="timeout"}[15m] offset 15m))
           labels:
             severity: warning
           annotations:
-            summary: "Drain operations are timing out for {{ $labels.shard }}"
+            summary: "A pod drain timed out for {{ $labels.shard }}"
             description: >-
-              Shard {{ $labels.shard }} in cluster {{ $labels.cluster }} has
-              had drain timeouts for the last 10 minutes. Pods may be stuck
-              in a drain state. Check pod logs and topology server connectivity.
+              Shard {{ $labels.shard }} in cluster {{ $labels.cluster }} had at
+              least one drain time out in the last 15 minutes. The operator
+              already forced the pod to ready-for-deletion without a clean
+              drain, so its topology entry or sync standby entry may remain.
             runbook_url: "https://github.com/multigres/multigres-operator/blob/main/docs/monitoring/runbooks/MultigresDrainTimeout.md"
+
+        - alert: MultigresDrainStuck
+          expr: time() - multigres_operator_deletion_wait_start_timestamp_seconds{kind="Pod"} > 900
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.name }} has been draining for more than 15 minutes"
+            description: >-
+              Pod {{ $labels.name }} of shard {{ $labels.parent }} in namespace
+              {{ $labels.namespace }} has been draining for
+              {{ $value | humanizeDuration }}. The operator forces a drain to
+              end after 5 minutes, so the drain state machine is not running
+              for this Shard.
+            runbook_url: "https://github.com/multigres/multigres-operator/blob/main/docs/monitoring/runbooks/MultigresDrainStuck.md"
+
+        - alert: MultigresDeletionBlocked
+          expr: time() - multigres_operator_deletion_wait_start_timestamp_seconds{kind!="Pod"} > 900
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.kind }} {{ $labels.name }} has been pending deletion for more than 15 minutes"
+            description: >-
+              {{ $labels.kind }} {{ $labels.name }} in namespace
+              {{ $labels.namespace }} has been marked for deletion by
+              {{ $labels.parent }} for {{ $value | humanizeDuration }} without
+              reporting ReadyForDeletion. The parent has set DeletionBlocked=True.
+            runbook_url: "https://github.com/multigres/multigres-operator/blob/main/docs/monitoring/runbooks/MultigresDeletionBlocked.md"
 
         # ── Latency ───────────────────────────────────────────────
 
