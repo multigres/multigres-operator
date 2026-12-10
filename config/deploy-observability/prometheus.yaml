@@ -5,7 +5,7 @@ kind: ServiceAccount
 metadata:
   name: prometheus
 ---
-# ClusterRole: Allow Prometheus to discover scrape targets via ServiceMonitors.
+# ClusterRole: Allow Prometheus to discover scrape targets.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -63,6 +63,9 @@ spec:
   serviceMonitorSelector:
     matchLabels:
       app.kubernetes.io/name: multigres-operator
+  podMonitorSelector:
+    matchLabels:
+      app.kubernetes.io/name: multigres-operator
   ruleSelector:
     matchLabels:
       app.kubernetes.io/name: multigres-operator
@@ -108,6 +111,32 @@ spec:
     - port: metrics
       scheme: http
       path: /metrics
+---
+# PodMonitor: Scrape each managed TopoServer member directly.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: multigres-toposervers
+  labels:
+    app.kubernetes.io/name: multigres-operator
+spec:
+  namespaceSelector:
+    any: true
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: multigres
+      app.kubernetes.io/component: toposerver
+  podMetricsEndpoints:
+    - port: metrics
+      scheme: http
+      path: /metrics
+      relabelings:
+        - targetLabel: job
+          replacement: multigres/etcd-topo
+        - sourceLabels: [__meta_kubernetes_pod_controller_kind, __meta_kubernetes_pod_controller_name]
+          regex: StatefulSet;(.+)
+          targetLabel: toposerver
+          replacement: $1
 ---
 # Service: ClusterIP service for the managed Prometheus pods.
 # The operator creates a headless "prometheus-operated" service; this provides

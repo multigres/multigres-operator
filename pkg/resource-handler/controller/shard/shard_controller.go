@@ -167,6 +167,9 @@ func (r *ShardReconciler) Reconcile(
 		return ctrl.Result{}, err
 	}
 	r.synced.Observe(shard, shard.Status.ObservedGeneration)
+	// Before the gate: it only reads pods, and a paused Shard must not keep
+	// publishing waits for pods that are gone.
+	r.observePodDrains(ctx, shard)
 
 	// Backstop for the event filter: a RequeueAfter scheduled before the label
 	// went on still reaches here.

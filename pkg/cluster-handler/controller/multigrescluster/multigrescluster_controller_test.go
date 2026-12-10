@@ -595,7 +595,8 @@ func TestReconcileNotFoundForgetsClusterMetrics(t *testing.T) {
 		}
 		n := 0
 		for _, f := range families {
-			if !strings.HasPrefix(f.GetName(), "multigres_operator_cluster_") {
+			if !strings.HasPrefix(f.GetName(), "multigres_operator_cluster_") &&
+				f.GetName() != "multigres_operator_deletion_wait_start_timestamp_seconds" {
 				continue
 			}
 			for _, m := range f.GetMetric() {
@@ -611,6 +612,8 @@ func TestReconcileNotFoundForgetsClusterMetrics(t *testing.T) {
 	setClusterGauges := func(name string) {
 		monitoring.SetClusterInfo(name, "test-ns", "Progressing", "distributed", true)
 		monitoring.SetClusterTopology(name, "test-ns", 1, 2)
+		monitoring.ReplaceDeletionWaits(name+"-db-tg", "test-ns", monitoring.WaitKindShard,
+			[]monitoring.DeletionWait{{Cluster: name, Name: "shard-0", Since: time.Now()}})
 	}
 	reconcile := func(t *testing.T, c client.Client, name string) error {
 		t.Helper()
@@ -637,8 +640,8 @@ func TestReconcileNotFoundForgetsClusterMetrics(t *testing.T) {
 		if n := clusterSeries(t, "notfound-gone"); n != 0 {
 			t.Errorf("expected no series for the missing cluster, got %d", n)
 		}
-		if n := clusterSeries(t, "notfound-kept"); n != 3 {
-			t.Errorf("expected 3 series kept for the other cluster, got %d", n)
+		if n := clusterSeries(t, "notfound-kept"); n != 4 {
+			t.Errorf("expected 4 series kept for the other cluster, got %d", n)
 		}
 	})
 
@@ -654,7 +657,7 @@ func TestReconcileNotFoundForgetsClusterMetrics(t *testing.T) {
 		if err := reconcile(t, c, "geterr-cluster"); !errors.Is(err, injected) {
 			t.Fatalf("expected injected error, got %v", err)
 		}
-		if n := clusterSeries(t, "geterr-cluster"); n != 3 {
+		if n := clusterSeries(t, "geterr-cluster"); n != 4 {
 			t.Errorf("series must survive a transient Get error, got %d", n)
 		}
 	})

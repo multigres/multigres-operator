@@ -87,7 +87,9 @@ permissions:
 jobs:
   e2e:
     name: "E2E (${{ inputs.test-spec || 'all' }})"
-    runs-on: ubuntu-latest
+    # Resource-intensive job. A private mirror or a fork can set the repository
+    # variable CI_HEAVY_RUNNER to the label of a larger runner.
+    runs-on: ${{ vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Check out code
@@ -299,6 +301,8 @@ jobs:
       - name: Upload test results to Trunk
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' && hashFiles('.github/actions/upload-test-results/action.yaml') != '' }}
         uses: ./.github/actions/upload-test-results
+        env:
+          TRUNK_TEST_COLLECTION_ID: ${{ vars.TRUNK_TEST_COLLECTION_ID }}
         with:
           json-file: ${{ runner.temp }}/e2e-tests.jsonl
           previous-step-outcome: ${{ steps.tests.outcome }}

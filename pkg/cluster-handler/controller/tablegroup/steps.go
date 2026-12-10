@@ -9,6 +9,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/cluster-handler/handshake"
+	"github.com/multigres/multigres-operator/pkg/monitoring"
 )
 
 // step models one named phase of the TableGroup reconcile loop. A step either
@@ -36,6 +38,7 @@ type reconcileContext struct {
 	appliedGeneration map[string]int64
 	oldPhase          multigresv1alpha1.Phase
 	pendingDeletion   bool
+	escalation        handshake.Escalation
 }
 
 type stepError struct {
@@ -95,6 +98,7 @@ func stepFetchTableGroup(ctx context.Context, rc *reconcileContext) (stepResult,
 	if err := rc.r.Get(ctx, rc.req.NamespacedName, tg); err != nil {
 		if apierrors.IsNotFound(err) {
 			rc.r.synced.Forget(rc.req.NamespacedName)
+			monitoring.ForgetTableGroup(rc.req.Name, rc.req.Namespace)
 			return doneStep(ctrl.Result{}), nil
 		}
 		return stepResult{}, fmt.Errorf("failed to get TableGroup: %w", err)

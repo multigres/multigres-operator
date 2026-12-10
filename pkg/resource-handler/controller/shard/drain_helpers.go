@@ -8,8 +8,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/data-handler/drain"
+	"github.com/multigres/multigres-operator/pkg/monitoring"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 )
 
@@ -99,5 +102,28 @@ func (r *ShardReconciler) deleteObservedPod(ctx context.Context, pod *corev1.Pod
 		ctx,
 		pod,
 		client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion},
+	)
+}
+
+// observePodDrains publishes how long each in-flight pool-pod drain of shard
+// has been running. It runs ahead of the deletion and topology-dependent
+// branches, so it still reports drains when topology is down, which is when
+// they stall. A list error only skips the update: metrics never fail a
+// reconcile.
+func (r *ShardReconciler) observePodDrains(ctx context.Context, shard *multigresv1alpha1.Shard) {
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(shard.Namespace),
+		client.MatchingLabels{
+			metadata.LabelMultigresCluster:    shard.Labels[metadata.LabelMultigresCluster],
+			metadata.LabelMultigresDatabase:   string(shard.Spec.DatabaseName),
+			metadata.LabelMultigresTableGroup: string(shard.Spec.TableGroupName),
+			metadata.LabelMultigresShard:      string(shard.Spec.ShardName),
+			metadata.LabelAppComponent:        PoolComponentName,
+		}); err != nil {
+		log.FromContext(ctx).V(1).Info("Skipping pod drain metrics", "error", err)
+		return
+	}
+	monitoring.ReplaceDeletionWaits(
+		shard.Name, shard.Namespace, monitoring.WaitKindPod, drain.Waits(shard, pods.Items),
 	)
 }

@@ -10,5 +10,6 @@ configMapGenerator:
       - operator-overview.json=grafana-dashboard-operator.json
       - cluster-health.json=grafana-dashboard-cluster.json
       - data-plane.json=grafana-dashboard-data-plane.json
+      - toposervers.json=grafana-dashboard-toposervers.json
     options:
       disableNameSuffixHash: true

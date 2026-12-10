@@ -3,15 +3,51 @@ package tablegroup
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/cluster-handler/handshake"
 	"github.com/multigres/multigres-operator/pkg/ownership"
 )
+
+func observeDeletionWaitsOnError(s step) step {
+	return func(ctx context.Context, rc *reconcileContext) (stepResult, error) {
+		result, err := s(ctx, rc)
+		if err != nil {
+			rc.r.publishDeletionWaitsOnError(ctx, rc.req.NamespacedName, rc.observedShards.Items)
+		}
+		return result, err
+	}
+}
+
+func (r *TableGroupReconciler) publishDeletionWaitsOnError(
+	ctx context.Context,
+	key client.ObjectKey,
+	shards []multigresv1alpha1.Shard,
+) {
+	logger := log.FromContext(ctx)
+	tg := &multigresv1alpha1.TableGroup{}
+	if err := r.pendingDeletionReader().Get(ctx, key, tg); err != nil {
+		logger.Error(err, "Failed to read TableGroup status for deletion wait")
+		return
+	}
+	before := slices.Clone(tg.Status.Conditions)
+	escalation := handshake.Judge(tg, &tg.Status.Conditions, time.Now(), handshake.Shards(shards))
+	if slices.Equal(before, tg.Status.Conditions) {
+		return
+	}
+	if err := r.applyStatus(ctx, tg); err != nil {
+		logger.Error(err, "Failed to refresh deletion wait status")
+		return
+	}
+	escalation.Announce(r.Recorder)
+}
 
 // stepComputeStatus derives TableGroup status from desired children whose
 // observed status has caught up to the generation applied in this reconcile.
@@ -104,6 +140,9 @@ func stepComputeStatus(_ context.Context, rc *reconcileContext) (stepResult, err
 	})
 
 	rc.tg.Status.ObservedGeneration = rc.tg.Generation
+	rc.escalation = handshake.Judge(
+		rc.tg, &rc.tg.Status.Conditions, rc.start, handshake.Shards(observed.Items),
+	)
 
 	return continueStep(), nil
 }
@@ -111,18 +150,6 @@ func stepComputeStatus(_ context.Context, rc *reconcileContext) (stepResult, err
 // stepPatchStatus patches the computed status and emits lifecycle events.
 func stepPatchStatus(ctx context.Context, rc *reconcileContext) (stepResult, error) {
 	l := log.FromContext(ctx)
-
-	patchObj := &multigresv1alpha1.TableGroup{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: multigresv1alpha1.GroupVersion.String(),
-			Kind:       "TableGroup",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      rc.tg.Name,
-			Namespace: rc.tg.Namespace,
-		},
-		Status: rc.tg.Status,
-	}
 
 	if rc.oldPhase != rc.tg.Status.Phase {
 		rc.r.Recorder.Eventf(
@@ -135,13 +162,7 @@ func stepPatchStatus(ctx context.Context, rc *reconcileContext) (stepResult, err
 		)
 	}
 
-	// An unchanged status is not sent; see ownership.SkipNoopApplies.
-	if err := ownership.ApplyStatus(
-		ctx,
-		rc.r.Client,
-		patchObj,
-		ownership.ManagerTableGroup,
-	); err != nil {
+	if err := rc.r.applyStatus(ctx, rc.tg); err != nil {
 		return stepResult{}, newStepError(
 			fmt.Errorf("failed to patch status: %w", err),
 			"Warning",
@@ -150,9 +171,30 @@ func stepPatchStatus(ctx context.Context, rc *reconcileContext) (stepResult, err
 		)
 	}
 
+	rc.escalation.Announce(rc.r.Recorder)
+
 	l.V(1).Info("reconcile complete", "duration", time.Since(rc.start).String())
 	if !rc.pendingDeletion && rc.r.synced.Completed(rc.tg) {
 		rc.r.Recorder.Event(rc.tg, "Normal", "Synced", "Successfully reconciled TableGroup")
 	}
 	return continueStep(), nil
+}
+
+// applyStatus applies the TableGroup's whole in-memory status. An unchanged
+// status is not sent; see ownership.SkipNoopApplies.
+func (r *TableGroupReconciler) applyStatus(
+	ctx context.Context,
+	tg *multigresv1alpha1.TableGroup,
+) error {
+	return ownership.ApplyStatus(ctx, r.Client, &multigresv1alpha1.TableGroup{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: multigresv1alpha1.GroupVersion.String(),
+			Kind:       "TableGroup",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      tg.Name,
+			Namespace: tg.Namespace,
+		},
+		Status: tg.Status,
+	}, ownership.ManagerTableGroup)
 }

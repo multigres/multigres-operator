@@ -275,12 +275,21 @@ func (r *MultigresClusterReconciler) Reconcile(
 		// Spec changes or an operator restart can correct this configuration.
 		return ctrl.Result{}, r.markPostgresProxyFailed(ctx, cluster, err)
 	}
+
+	refreshDeletionWaitStatus := func(ctx context.Context) {
+		if err := r.refreshDeletionWaitStatus(ctx, req.NamespacedName); err != nil {
+			monitoring.RecordSpanError(trace.SpanFromContext(ctx), err)
+			l.Error(err, "Failed to refresh deletion wait status")
+		}
+	}
+
 	{
 		ctx, childSpan := monitoring.StartChildSpan(
 			ctx,
 			"MultigresCluster.ReconcileGlobalComponents",
 		)
 		if err := r.reconcileGlobalComponents(ctx, cluster, res); err != nil {
+			refreshDeletionWaitStatus(ctx)
 			monitoring.RecordSpanError(childSpan, err)
 			childSpan.End()
 			l.Error(err, "Failed to reconcile global components")
@@ -324,6 +333,7 @@ func (r *MultigresClusterReconciler) Reconcile(
 		var err error
 		pendingCells, err = r.reconcileCells(ctx, cluster, res)
 		if err != nil {
+			refreshDeletionWaitStatus(ctx)
 			monitoring.RecordSpanError(childSpan, err)
 			childSpan.End()
 			l.Error(err, "Failed to reconcile cells")
@@ -342,6 +352,9 @@ func (r *MultigresClusterReconciler) Reconcile(
 	{
 		ctx, childSpan := monitoring.StartChildSpan(ctx, "MultigresCluster.ReconcileTopology")
 		result, err := r.reconcileTopology(ctx, cluster, res, pendingCells)
+		if err != nil || result.RequeueAfter > 0 {
+			refreshDeletionWaitStatus(ctx)
+		}
 		if err != nil {
 			monitoring.RecordSpanError(childSpan, err)
 			childSpan.End()
@@ -366,6 +379,7 @@ func (r *MultigresClusterReconciler) Reconcile(
 		var err error
 		pendingDBs, err = r.reconcileDatabases(ctx, cluster, res)
 		if err != nil {
+			refreshDeletionWaitStatus(ctx)
 			monitoring.RecordSpanError(childSpan, err)
 			childSpan.End()
 			l.Error(err, "Failed to reconcile databases")
