@@ -1,13 +1,15 @@
-# A manual (on-demand) backup of one shard. It waits behind any unfinished
-# backup of the same shard, then runs once.
+# A backup schedule for every shard of the cluster:
 apiVersion: multigres.com/v1alpha1
-kind: MultigresBackup
+kind: MultigresBackupSchedule
 metadata:
-  name: minimal-manual-1
+  name: minimal-every-15m
 spec:
   clusterRef:
     name: minimal
-  database: postgres
-  tableGroup: default
-  shard: 0-inf
-  type: full
+  schedule: "*/15 * * * *"
+  type: incremental
+  startingDeadlineSeconds: 600
+  retry:
+    maxAttempts: 2
+    backoffSeconds: 60
+---

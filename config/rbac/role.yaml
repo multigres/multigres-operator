@@ -102,6 +102,7 @@ rules:
   resources:
   - cells
   - multigresbackups
+  - multigresbackupschedules
   - multigresclusters
   - shards
   - tablegroups
@@ -128,6 +129,7 @@ rules:
   resources:
   - cells/status
   - multigresbackups/status
+  - multigresbackupschedules/status
   - multigresclusters/status
   - shards/status
   - tablegroups/status
