@@ -20,7 +20,9 @@ permissions:
 
 jobs:
   test-suite:
-    runs-on: ubuntu-latest
+    # Resource-intensive job. A private mirror or a fork can set the repository
+    # variable CI_HEAVY_RUNNER to the label of a larger runner.
+    runs-on: ${{ vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: read

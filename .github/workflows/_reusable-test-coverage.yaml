@@ -32,7 +32,9 @@ on:
 jobs:
   build-test-coverage:
     name: Build, Test, and Check Test Coverage
-    runs-on: ubuntu-latest
+    # Resource-intensive job. A private mirror or a fork can set the repository
+    # variable CI_HEAVY_RUNNER to the label of a larger runner.
+    runs-on: ${{ vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:

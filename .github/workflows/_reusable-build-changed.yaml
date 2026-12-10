@@ -9,7 +9,9 @@ permissions:
 jobs:
   build-and-test:
     name: Build and test
-    runs-on: ubuntu-latest
+    # Resource-intensive job. A private mirror or a fork can set the repository
+    # variable CI_HEAVY_RUNNER to the label of a larger runner.
+    runs-on: ${{ vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
