@@ -1,0 +1,13 @@
+# A manual (on-demand) backup of one shard. It waits behind any unfinished
+# backup of the same shard, then runs once.
+apiVersion: multigres.com/v1alpha1
+kind: MultigresBackup
+metadata:
+  name: minimal-manual-1
+spec:
+  clusterRef:
+    name: minimal
+  database: postgres
+  tableGroup: default
+  shard: 0-inf
+  type: full

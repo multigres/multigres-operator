@@ -1052,3 +1052,36 @@ func TestCEL_StatelessReplicasLimit(t *testing.T) {
 		t.Errorf("Expected error to contain 'less than or equal to 128', got %v", err)
 	}
 }
+
+func TestCEL_MultigresBackup(t *testing.T) {
+	t.Parallel()
+
+	backup := &multigresv1alpha1.MultigresBackup{
+		ObjectMeta: metav1.ObjectMeta{Name: "immutable-backup", Namespace: testNamespace},
+		Spec: multigresv1alpha1.MultigresBackupSpec{
+			ClusterRef: multigresv1alpha1.BackupClusterReference{Name: "mgc"},
+			Database:   "postgres",
+			TableGroup: "default",
+			Shard:      "0-inf",
+			Type:       multigresv1alpha1.BackupKindFull,
+		},
+	}
+	if err := k8sClient.Create(ctx, backup); err != nil {
+		t.Fatalf("Failed to create MultigresBackup: %v", err)
+	}
+	if backup.Spec.TimeoutSeconds != multigresv1alpha1.DefaultBackupTimeoutSeconds ||
+		backup.Spec.Attempt != 1 {
+		t.Errorf("defaults not applied: %+v", backup.Spec)
+	}
+	for name, mutate := range map[string]func(*multigresv1alpha1.MultigresBackupSpec){
+		"type":  func(s *multigresv1alpha1.MultigresBackupSpec) { s.Type = multigresv1alpha1.BackupKindDifferential },
+		"shard": func(s *multigresv1alpha1.MultigresBackupSpec) { s.Shard = "1" },
+	} {
+		toUpdate := backup.DeepCopy()
+		mutate(&toUpdate.Spec)
+		err := k8sClient.Update(ctx, toUpdate)
+		if err == nil || !strings.Contains(err.Error(), "spec is immutable") {
+			t.Errorf("updating %s: expected immutability error, got %v", name, err)
+		}
+	}
+}
