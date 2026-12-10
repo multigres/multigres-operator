@@ -44,6 +44,8 @@ jobs:
       - name: Upload test results to Trunk
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         uses: ./.github/actions/upload-test-results
+        env:
+          TRUNK_TEST_COLLECTION_ID: ${{ vars.TRUNK_TEST_COLLECTION_ID }}
         with:
           json-file: ${{ runner.temp }}/test-suite.jsonl
           previous-step-outcome: ${{ steps.tests.outcome }}
