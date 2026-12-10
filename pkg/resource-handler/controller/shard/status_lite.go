@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/data-handler/topo"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 	"github.com/multigres/multigres-operator/pkg/util/status"
 )
@@ -86,10 +87,20 @@ func (r *ShardReconciler) updateLiteStatus(
 		r.litePrimaryCondition(ctx, shard, cellName, pod),
 	)
 	upToDate := r.liteUpToDateCondition(shard, poolName, cellName, poolSpec, rendered, pod)
-	meta.SetStatusCondition(&shard.Status.Conditions, upToDate)
 	if inProgress, known := liteConfigInProgress(upToDate, pod, rendered); known {
 		r.setPostgresConfigStatus(shard, inProgress, rendered.err)
 	}
+
+	var reportEndpoint bool
+	if problem := topo.BackupEndpointProblem(shard.Spec.Backup); problem != "" {
+		upToDate.Status = metav1.ConditionFalse
+		upToDate.Reason = liteReasonConfigError
+		upToDate.Message = "Invalid backup location: " + problem
+		previous := meta.FindStatusCondition(shard.Status.Conditions, upToDate.Type)
+		reportEndpoint = previous == nil || previous.Reason != upToDate.Reason ||
+			previous.Message != upToDate.Message
+	}
+	meta.SetStatusCondition(&shard.Status.Conditions, upToDate)
 
 	primary := meta.IsStatusConditionTrue(
 		shard.Status.Conditions,
@@ -121,7 +132,13 @@ func (r *ShardReconciler) updateLiteStatus(
 	}
 
 	shard.Status.ObservedGeneration = shard.Generation
-	return r.patchStatus(ctx, shard, oldPhase)
+	if err := r.patchStatus(ctx, shard, oldPhase); err != nil {
+		return err
+	}
+	if reportEndpoint {
+		r.Recorder.Event(shard, corev1.EventTypeWarning, upToDate.Reason, upToDate.Message)
+	}
+	return nil
 }
 
 // litePrimaryCondition asks the Lite pooler for its routing role over the

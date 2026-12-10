@@ -335,7 +335,7 @@ func (r *ShardReconciler) createMissingResources(
 			continue
 		}
 
-		// Handle terminal pods (Failed/Succeeded) — delete for recreation
+		// Recover terminal pods (Failed/Succeeded) even while rollouts are held.
 		if (pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded) &&
 			pod.DeletionTimestamp.IsZero() {
 			disruptions.pending = true
@@ -400,7 +400,7 @@ func (r *ShardReconciler) createMissingResources(
 		// A data PVC whose block device has grown may need its pod restarted
 		// before the filesystem can grow. Whether the pod may be removed now
 		// is the disruption walk's decision.
-		if !actionTaken &&
+		if !disruptions.holdReplacements && !actionTaken &&
 			!disruptions.HasStarted() &&
 			pvcNeedsFilesystemResize(existingPVCs, pvcName) &&
 			pod.Annotations[metadata.AnnotationDrainState] == "" {
@@ -666,6 +666,8 @@ func (r *ShardReconciler) handleScaleDown(
 // shardRolloutTracker carries one Shard reconcile pass's rollout state from
 // pool maintenance to the disruption walk and the RollingUpdate condition.
 type shardRolloutTracker struct {
+	holdReplacements bool // The parent has not propagated the sidecar location yet.
+
 	// started records that the pass already disrupted or removed a pool pod
 	// (cleanup of a drained pod, handling an external deletion, the walk's
 	// one drain), so nothing else starts in the same pass while the

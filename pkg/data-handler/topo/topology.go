@@ -51,6 +51,17 @@ func RegisterDatabaseFromSpec(
 	requireInitialRepoEncryption := backup != nil && backup.Encryption != nil
 
 	if backup != nil && backup.Type == multigresv1alpha1.BackupTypeS3 && backup.S3 != nil {
+		var caFile string
+		skipTLSVerify := backup.S3.VerifyTLS != nil && !*backup.S3.VerifyTLS
+		if backup.S3.CA != nil {
+			if skipTLSVerify {
+				return fmt.Errorf(
+					"invalid backup location for database %s: s3 ca and verifyTLS: false are mutually exclusive",
+					dbName,
+				)
+			}
+			caFile = multigresv1alpha1.S3CAFilePath
+		}
 		prefix := backup.S3.KeyPrefix
 		if prefix == "/" {
 			prefix = "" // pgBackRest adds the leading slash to the repository path.
@@ -63,12 +74,14 @@ func RegisterDatabaseFromSpec(
 					Endpoint:          backup.S3.Endpoint,
 					KeyPrefix:         prefix,
 					UseEnvCredentials: backup.S3.UseEnvCredentials,
+					CaFile:            caFile,
+					SkipTlsVerify:     skipTLSVerify,
 				},
 			},
 			RequireInitialRepoEncryption: requireInitialRepoEncryption,
 		}
 	} else {
-		path := "/backups"
+		path := multigresv1alpha1.DefaultFilesystemBackupPath
 		if backup != nil && backup.Type == multigresv1alpha1.BackupTypeFilesystem &&
 			backup.Filesystem != nil && backup.Filesystem.Path != "" {
 			path = backup.Filesystem.Path

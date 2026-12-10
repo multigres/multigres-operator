@@ -398,6 +398,10 @@ func TestBackupStatus(t *testing.T) {
 			recorder := rr.Recorder.(*record.FakeRecorder)
 			_, err := rr.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)})
 			require.NoError(t, err)
+			pod := &corev1.Pod{}
+			key := client.ObjectKey{Namespace: s.Namespace, Name: BuildPoolPodName(s, "primary", "zone-a", 0)}
+			require.NoError(t, c.Get(ctx, key, pod))
+			require.Equal(t, string(s.Spec.Images.Multipooler), pod.Spec.InitContainers[0].Image)
 			close(recorder.Events)
 			for e := range recorder.Events {
 				// envtest runs no pods, so the pool is empty; any other

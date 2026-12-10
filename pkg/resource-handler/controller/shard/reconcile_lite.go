@@ -399,9 +399,11 @@ func (r *ShardReconciler) ensureLitePod(
 		return fmt.Errorf("failed to get pod %s: %w", desired.Name, err)
 	}
 
-	// A pod that is already terminating is replaced once it is gone; its
-	// deletion requeues the shard.
-	if !existing.DeletionTimestamp.IsZero() {
+	// Terminal pod recovery continues while the parent propagates the location.
+	terminal := existing.Status.Phase == corev1.PodFailed ||
+		existing.Status.Phase == corev1.PodSucceeded
+	if !existing.DeletionTimestamp.IsZero() ||
+		(!terminal && shard.Spec.SidecarBackupLocation == nil) {
 		return nil
 	}
 	// The pod's own references, not the desired pod's: those are what hold a
@@ -414,7 +416,7 @@ func (r *ShardReconciler) ensureLitePod(
 		return nil
 	}
 	reason := "apply a spec change"
-	if existing.Status.Phase == corev1.PodFailed || existing.Status.Phase == corev1.PodSucceeded {
+	if terminal {
 		reason = "replace a terminal pod"
 	} else if existing.Annotations[metadata.AnnotationSpecHash] ==
 		desired.Annotations[metadata.AnnotationSpecHash] {

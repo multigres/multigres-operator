@@ -55,6 +55,7 @@ func TestResolver_ResolveShard(t *testing.T) {
 					Multipooler: multigresv1alpha1.ContainerConfig{
 						Resources: DefaultResourcesPooler(),
 					},
+					PgBackRestResources: DefaultResourcesPgBackRest(),
 				},
 			},
 		},
@@ -89,6 +90,7 @@ func TestResolver_ResolveShard(t *testing.T) {
 					Multipooler: multigresv1alpha1.ContainerConfig{
 						Resources: DefaultResourcesPooler(),
 					},
+					PgBackRestResources: DefaultResourcesPgBackRest(),
 				},
 			},
 		},
@@ -122,6 +124,7 @@ func TestResolver_ResolveShard(t *testing.T) {
 					Multipooler: multigresv1alpha1.ContainerConfig{
 						Resources: DefaultResourcesPooler(),
 					},
+					PgBackRestResources: DefaultResourcesPgBackRest(),
 				},
 			},
 		},
@@ -164,6 +167,7 @@ func TestResolver_ResolveShard(t *testing.T) {
 						RunAsUser:  ptr.To(int64(1000)),
 						RunAsGroup: ptr.To(int64(3001)),
 					},
+					PgBackRestResources: DefaultResourcesPgBackRest(),
 				},
 			},
 		},
@@ -203,6 +207,7 @@ func TestResolver_ResolveShard(t *testing.T) {
 					Multipooler: multigresv1alpha1.ContainerConfig{
 						Resources: DefaultResourcesPooler(),
 					},
+					PgBackRestResources: DefaultResourcesPgBackRest(),
 				},
 			},
 		},
@@ -239,6 +244,7 @@ func TestResolver_ResolveShard(t *testing.T) {
 					Multipooler: multigresv1alpha1.ContainerConfig{
 						Resources: DefaultResourcesPooler(),
 					},
+					PgBackRestResources: DefaultResourcesPgBackRest(),
 				},
 			},
 		},
@@ -275,6 +281,7 @@ func TestResolver_ResolveShard(t *testing.T) {
 					Multipooler: multigresv1alpha1.ContainerConfig{
 						Resources: DefaultResourcesPooler(),
 					},
+					PgBackRestResources: DefaultResourcesPgBackRest(),
 				},
 			},
 		},
@@ -306,6 +313,7 @@ func TestResolver_ResolveShard(t *testing.T) {
 					Multipooler: multigresv1alpha1.ContainerConfig{
 						Resources: DefaultResourcesPooler(),
 					},
+					PgBackRestResources: DefaultResourcesPgBackRest(),
 				},
 			},
 			wantPVCPolicy: &multigresv1alpha1.PVCDeletionPolicy{

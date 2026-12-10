@@ -367,6 +367,9 @@ func (r *ShardReconciler) Reconcile(
 	// A Lite shard skips everything below: multiorch, the PDB, pool rollouts
 	// and the data-plane phase.
 	if shard.Spec.Mode == multigresv1alpha1.ModeLite {
+		if err := r.publishLiteRolloutHold(ctx, shard); err != nil {
+			return ctrl.Result{}, err
+		}
 		return r.reconcileLite(ctx, shard, renderedCfg, storageClasses)
 	}
 
@@ -458,7 +461,9 @@ func (r *ShardReconciler) Reconcile(
 
 	// rollout carries what pool maintenance records to the disruption walk
 	// and to the RollingUpdate condition.
-	rollout := &shardRolloutTracker{generation: shard.Generation}
+	rollout := &shardRolloutTracker{
+		generation: shard.Generation, holdReplacements: shard.Spec.SidecarBackupLocation == nil,
+	}
 	defer func() {
 		// The one place the rollout's waits become a requeue; see
 		// rolloutRequeue. A pass that failed is retried by the workqueue,
@@ -908,7 +913,34 @@ func (r *ShardReconciler) SetupWithManagerReconciler(
 		Complete(reconciler)
 }
 
-const rollingUpdateCondition = "RollingUpdate"
+const (
+	rollingUpdateCondition    = "RollingUpdate"
+	waitingForBackupLocation  = "WaitingForBackupLocation"
+	backupLocationWaitMessage = "Waiting for the TableGroup to propagate the sidecar backup location"
+)
+
+func (r *ShardReconciler) publishLiteRolloutHold(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+) error {
+	condition := metav1.Condition{
+		Type:               rollingUpdateCondition,
+		ObservedGeneration: shard.Generation,
+		Status:             metav1.ConditionTrue,
+		Reason:             waitingForBackupLocation,
+		Message:            backupLocationWaitMessage,
+	}
+	if shard.Spec.SidecarBackupLocation != nil {
+		before := meta.FindStatusCondition(shard.Status.Conditions, rollingUpdateCondition)
+		if before == nil || before.Reason != waitingForBackupLocation {
+			return nil
+		}
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = "BackupLocationPropagated"
+		condition.Message = "The TableGroup propagated the sidecar backup location"
+	}
+	return r.publishRolloutCondition(ctx, shard, &condition)
+}
 
 // finishRollingUpdateCondition sets the RollingUpdate condition from what
 // every pool/cell noted this pass. before is the condition as the pass began.
@@ -943,6 +975,13 @@ func finishRollingUpdateCondition(
 			Status:  metav1.ConditionTrue,
 			Reason:  "RolloutBlocked",
 			Message: message,
+		})
+	}
+	if rollout.holdReplacements {
+		meta.SetStatusCondition(conditions, metav1.Condition{
+			Type: rollingUpdateCondition, Status: metav1.ConditionTrue,
+			Reason: waitingForBackupLocation, Message: backupLocationWaitMessage,
+			ObservedGeneration: rollout.generation,
 		})
 	}
 	keepTransitionTime(*conditions, before)

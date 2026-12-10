@@ -368,12 +368,17 @@ type FilesystemBackupConfig struct {
 
 // S3BackupConfig defines S3-compatible backup storage settings.
 // +kubebuilder:validation:XValidation:rule="!(has(self.serviceAccountName) && size(self.serviceAccountName) > 0 && has(self.credentialsSecret) && size(self.credentialsSecret) > 0)",message="serviceAccountName and credentialsSecret are mutually exclusive"
-// +kubebuilder:validation:XValidation:rule="!(has(self.serviceAccountName) && size(self.serviceAccountName) > 0 && has(self.useEnvCredentials) && self.useEnvCredentials)",message="serviceAccountName and useEnvCredentials are mutually exclusive — IRSA credentials are handled automatically"
+// +kubebuilder:validation:XValidation:rule="!(has(self.serviceAccountName) && size(self.serviceAccountName) > 0 && has(self.useEnvCredentials) && self.useEnvCredentials)",message="serviceAccountName and useEnvCredentials are mutually exclusive; IRSA credentials are handled automatically"
+// +kubebuilder:validation:XValidation:rule="!(has(self.ca) && has(self.verifyTLS) && !self.verifyTLS)",message="ca and verifyTLS: false are mutually exclusive: a CA has no effect when the certificate is not verified"
 type S3BackupConfig struct {
 	// +kubebuilder:validation:MinLength=1
 	Bucket string `json:"bucket"`
 	// +kubebuilder:validation:MinLength=1
-	Region   string `json:"region"`
+	Region string `json:"region"`
+	// Endpoint is an S3-compatible service address: a bare host[:port] (uses TLS)
+	// or https://host[:port] with an optional trailing slash. Omit for the AWS
+	// default. Credentials, non-root paths, queries and fragments are not supported.
+	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
 
 	// KeyPrefix is the path below the bucket that holds the pgBackRest repositories.
@@ -395,9 +400,55 @@ type S3BackupConfig struct {
 	// ServiceAccountName is the name of the ServiceAccount to use for IRSA-based S3 authentication.
 	// The ServiceAccount must exist in the same namespace and be annotated with
 	// eks.amazonaws.com/role-arn pointing to an IAM role with S3 permissions.
-	// The operator does NOT create this ServiceAccount — the user must create it externally.
+	// The operator does NOT create this ServiceAccount; the user must create it externally.
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+
+	// CA references a PEM trust bundle for an S3-compatible endpoint.
+	// The pgBackRest sidecar mounts the bundle at /etc/pgbackrest/s3-ca/ca.crt
+	// (S3CAFilePath). The effective database backup location records this
+	// path as ca_file in topology.
+	// A CA cannot be combined with verifyTLS: false. At a lower level it
+	// replaces a CA or a verifyTLS: false set above.
+	// +optional
+	CA *S3CAReference `json:"ca,omitempty"`
+
+	// VerifyTLS is the S3 certificate verification policy used by the
+	// pgBackRest sidecar. An explicit false sets skip_tls_verify in the
+	// effective database backup location in topology. At a lower level,
+	// false replaces a CA set above, and true replaces a false set above
+	// and keeps a CA.
+	// +optional
+	VerifyTLS *bool `json:"verifyTLS,omitempty"`
+}
+
+// S3CAReference names the key of a Secret or of a ConfigMap, in the cluster's
+// namespace, that holds a PEM bundle of certificate authorities.
+// +kubebuilder:validation:XValidation:rule="has(self.secret) != has(self.configMap)",message="exactly one of secret and configMap must be set"
+type S3CAReference struct {
+	// Secret references a key of a Secret.
+	// +optional
+	Secret *S3CAKeyReference `json:"secret,omitempty"`
+
+	// ConfigMap references a key of a ConfigMap.
+	// +optional
+	ConfigMap *S3CAKeyReference `json:"configMap,omitempty"`
+}
+
+// S3CAKeyReference is one key of a Secret or ConfigMap.
+type S3CAKeyReference struct {
+	// Name is the name of the Secret or ConfigMap.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name"`
+
+	// Key is the key that holds the PEM bundle. It defaults to ca.crt.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[-._a-zA-Z0-9]+$`
+	// +kubebuilder:validation:XValidation:rule="self != '.' && !self.startsWith('..')",message="must be a key a Secret or ConfigMap can have: not '.', and not starting with '..'"
+	// +optional
+	Key string `json:"key,omitempty"`
 }
 
 // PgBackRestTLSConfig configures TLS for pgBackRest inter-node communication.
@@ -587,8 +638,10 @@ type PoolName string
 // +kubebuilder:validation:XValidation:rule="self != 'global'",message="cell name 'global' is reserved for the global topology"
 type CellName string
 
-// InitdbArgs is an opaque string of extra arguments forwarded to initdb
-// during PostgreSQL data directory initialization.
+// InitdbArgs carries extra arguments to initdb during PostgreSQL data directory
+// initialization.
+// Its --wal-segsize also sets the pgBackRest sidecar WAL segment size on every
+// reconcile and must not change after initialization.
 // +kubebuilder:validation:MaxLength=512
 type InitdbArgs string
 
@@ -695,8 +748,7 @@ const (
 	ConditionDeletionBlocked = "DeletionBlocked"
 
 	// ConditionTerminalError is set when a controller encounters a permanent
-	// failure (invalid config, auth failure). The condition includes a config
-	// hash so the controller can detect when the user changes the configuration.
+	// configuration error. A backup-location error does not gate reconciliation.
 	ConditionTerminalError = "TerminalError"
 )
 
@@ -812,6 +864,7 @@ func MergeBackupConfig(child, parent *BackupConfig) *BackupConfig {
 			if child.S3.ServiceAccountName != "" {
 				merged.S3.ServiceAccountName = child.S3.ServiceAccountName
 			}
+			merged.S3.inheritTLSTrust(child.S3)
 		}
 	}
 
