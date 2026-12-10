@@ -101,6 +101,7 @@ func main() {
 	var webhookServiceName string
 	var watchNamespace string
 	var litePodPriorityClassName string
+	var defaultPostgresProxyTrustedCIDRsFlag string
 	var webhookNames multigreswebhook.ConfigurationNames
 
 	defaultNS := os.Getenv("POD_NAMESPACE")
@@ -153,6 +154,14 @@ func main() {
 		"lite-pod-priority-class",
 		"",
 		"PriorityClass for Lite database pods; empty uses the Kubernetes default.",
+	)
+	flag.StringVar(
+		&defaultPostgresProxyTrustedCIDRsFlag,
+		"default-postgres-proxy-trusted-cidrs",
+		"",
+		"Comma-separated CIDRs allowed to send PROXY v2 headers to gateways of clusters "+
+			"whose spec.postgresProxy lists none. Gateway images older than multigres "+
+			"3a88c5e6 reject the resulting flag and fail to start.",
 	)
 
 	// General Flags
@@ -305,6 +314,14 @@ func main() {
 		)
 		os.Exit(1)
 	}
+
+	defaultPostgresProxyTrustedCIDRs, err := parseTrustedCIDRs(defaultPostgresProxyTrustedCIDRsFlag)
+	if err != nil {
+		setupLog.Error(err, "invalid --default-postgres-proxy-trusted-cidrs")
+		os.Exit(1)
+	}
+	setupLog.Info("resolved default PostgreSQL proxy trusted CIDRs",
+		"trustedCIDRs", defaultPostgresProxyTrustedCIDRs)
 
 	defaultImages, imageOverrides := images.DefaultsFromEnv()
 	imagesConfig := images.Config{
@@ -536,14 +553,15 @@ func main() {
 	gate := features.NewGate(laptopNS)
 
 	if err = (&multigresclustercontroller.MultigresClusterReconciler{
-		Client:            mgr.GetClient(),
-		Scheme:            mgr.GetScheme(),
-		Recorder:          mgr.GetEventRecorderFor("multigrescluster-controller"),
-		APIReader:         mgr.GetAPIReader(),
-		Images:            imagesConfig,
-		PoolerClientCache: poolerClients,
-		Gate:              gate,
-		DialContext:       laptopDial,
+		Client:                           mgr.GetClient(),
+		Scheme:                           mgr.GetScheme(),
+		Recorder:                         mgr.GetEventRecorderFor("multigrescluster-controller"),
+		APIReader:                        mgr.GetAPIReader(),
+		Images:                           imagesConfig,
+		PoolerClientCache:                poolerClients,
+		DefaultPostgresProxyTrustedCIDRs: defaultPostgresProxyTrustedCIDRs,
+		Gate:                             gate,
+		DialContext:                      laptopDial,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "MultigresCluster")
 		os.Exit(1)
@@ -598,8 +616,9 @@ func main() {
 	// 4. Register Webhook Handlers
 	if webhookEnabled {
 		if err := multigreswebhook.Setup(mgr, globalResolver, multigreswebhook.Options{
-			Namespace:          webhookServiceNamespace,
-			ServiceAccountName: webhookServiceAccount,
+			Namespace:                        webhookServiceNamespace,
+			ServiceAccountName:               webhookServiceAccount,
+			DefaultPostgresProxyTrustedCIDRs: defaultPostgresProxyTrustedCIDRs,
 		}); err != nil {
 			setupLog.Error(err, "unable to set up webhook")
 			os.Exit(1)

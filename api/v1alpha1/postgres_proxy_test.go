@@ -91,3 +91,37 @@ func TestPostgresProxyConfigArgsIgnoresCIDROrder(t *testing.T) {
 		t.Errorf("Args() reordered the spec's CIDRs in place: %q", stored)
 	}
 }
+
+func TestPostgresProxyConfigWithDefaultTrustedCIDRs(t *testing.T) {
+	on := true
+	defaults := []string{"fd00::/64"}
+	explicit := &PostgresProxyConfig{TLSOffload: &on, TrustedCIDRs: []string{"10.0.0.0/8"}}
+	offloadOnly := &PostgresProxyConfig{TLSOffload: &on}
+
+	if got := (*PostgresProxyConfig)(nil).WithDefaultTrustedCIDRs(nil); got != nil {
+		t.Errorf("nil config with no defaults = %+v, want nil", got)
+	}
+	if got := explicit.WithDefaultTrustedCIDRs(defaults); got != explicit {
+		t.Errorf("explicit CIDRs were replaced: %+v", got)
+	}
+	if got := offloadOnly.WithDefaultTrustedCIDRs(nil); got != offloadOnly {
+		t.Errorf("no defaults changed the config: %+v", got)
+	}
+
+	got := (*PostgresProxyConfig)(nil).WithDefaultTrustedCIDRs(defaults)
+	if got == nil || got.TLSOffloadEnabled() || !slices.Equal(got.TrustedCIDRs, defaults) {
+		t.Errorf("nil config with defaults = %+v, want only the default CIDRs", got)
+	}
+
+	got = offloadOnly.WithDefaultTrustedCIDRs(defaults)
+	if !got.TLSOffloadEnabled() || !slices.Equal(got.TrustedCIDRs, defaults) {
+		t.Errorf("offload-only config with defaults = %+v", got)
+	}
+	if len(offloadOnly.TrustedCIDRs) != 0 {
+		t.Errorf("the caller's config was modified: %+v", offloadOnly)
+	}
+	defaults[0] = "fd01::/64"
+	if got.TrustedCIDRs[0] != "fd00::/64" {
+		t.Errorf("the result shares the defaults slice: %q", got.TrustedCIDRs)
+	}
+}

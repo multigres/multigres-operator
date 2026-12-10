@@ -248,7 +248,7 @@ func TestCEL_MultigresCluster(t *testing.T) {
 	}
 }
 
-func TestCEL_PostgresProxyTLSOffload(t *testing.T) {
+func TestPostgresProxyTLSOffloadAdmission(t *testing.T) {
 	t.Parallel()
 
 	trustedCIDRs := []string{"10.0.0.0/8"}
@@ -269,7 +269,7 @@ func TestCEL_PostgresProxyTLSOffload(t *testing.T) {
 			name:       "offload without trusted CIDRs",
 			commonName: "db.example.com",
 			proxy:      &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(true)},
-			wantError:  "postgresProxy.tlsOffload requires at least one trustedCIDRs entry",
+			wantError:  "TLS offload requires trusted CIDRs",
 		},
 		{
 			name:       "offload with certificate and trusted CIDRs",
@@ -362,7 +362,7 @@ func TestPostgresProxyCRDValidation(t *testing.T) {
 	}{
 		{
 			name: "valid IPv4 and IPv6", cert: "db.example.com",
-			cidrs: []any{"192.0.2.10/32", "2001:db8::/32", "2001:db8::192.0.2.0/120"},
+			cidrs: []any{"192.0.2.10/32", "2001:db8::/32", "2001:db8::192.0.2.0/120", "::ffff:198.51.100.0/120"},
 		},
 		{
 			name: "malformed CIDR", cert: "db.example.com",
@@ -378,12 +378,6 @@ func TestPostgresProxyCRDValidation(t *testing.T) {
 				"192.0.2.10/32",
 			},
 			wantError: "postgresProxy.tlsOffload requires certCommonName",
-		},
-		{
-			name:      "offload without trusted CIDRs",
-			cert:      "db.example.com",
-			cidrs:     []any{},
-			wantError: "postgresProxy.tlsOffload requires at least one trustedCIDRs entry",
 		},
 	}
 	for kind, spec := range specs {

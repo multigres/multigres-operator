@@ -9,6 +9,7 @@ import (
 	"github.com/multigres/multigres-operator/pkg/resolver"
 	"github.com/multigres/multigres-operator/pkg/testutil"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
+	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1740,4 +1741,57 @@ func TestTemplateValidator_ShardTemplatePostgresConfig(t *testing.T) {
 		!strings.Contains(err.Error(), "unknown parameter") {
 		t.Errorf("expected unknown-parameter error, got %v", err)
 	}
+}
+
+func TestPostgresProxyTrustedCIDRsAdmission(t *testing.T) {
+	t.Parallel()
+
+	cluster := identityCluster()
+	cluster.Spec.CertCommonName = "db.example.com"
+	cluster.Spec.PostgresProxy = &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(true)}
+	validator := NewMultigresClusterValidator(identityClient(
+		identityTemplate("original", "primary"),
+	))
+
+	const missingCIDRs = "TLS offload requires trusted CIDRs"
+	_, err := validator.ValidateCreate(t.Context(), cluster)
+	require.ErrorContains(t, err, missingCIDRs)
+
+	explicit := cluster.DeepCopy()
+	explicit.Spec.PostgresProxy.TrustedCIDRs = []string{"192.0.2.0/24"}
+	_, err = validator.ValidateUpdate(t.Context(), explicit, cluster)
+	require.ErrorContains(t, err, missingCIDRs)
+
+	// Losing the operator default must not block metadata writes or repair.
+	metadataUpdate := cluster.DeepCopy()
+	metadataUpdate.Finalizers = []string{multigresv1alpha1.FinalizerClusterCleanup}
+	_, err = validator.ValidateUpdate(t.Context(), cluster, metadataUpdate)
+	require.NoError(t, err)
+	_, err = validator.ValidateUpdate(t.Context(), cluster, explicit)
+	require.NoError(t, err)
+
+	malformed := explicit.DeepCopy()
+	malformed.Spec.PostgresProxy.TrustedCIDRs = append(
+		malformed.Spec.PostgresProxy.TrustedCIDRs, "10.0.0.1",
+	)
+	_, err = validator.ValidateCreate(t.Context(), malformed)
+	require.ErrorContains(t, err, `spec.postgresProxy.trustedCIDRs[1]: Invalid value: "10.0.0.1"`)
+
+	mappedDuplicate := explicit.DeepCopy()
+	mappedDuplicate.Spec.PostgresProxy.TrustedCIDRs = append(
+		mappedDuplicate.Spec.PostgresProxy.TrustedCIDRs, "::ffff:192.0.2.1/120",
+	)
+	_, err = validator.ValidateUpdate(t.Context(), explicit, mappedDuplicate)
+	require.ErrorContains(t, err, "same network as trustedCIDRs[0]")
+	legacyUpdate := mappedDuplicate.DeepCopy()
+	legacyUpdate.Finalizers = metadataUpdate.Finalizers
+	_, err = validator.ValidateUpdate(t.Context(), mappedDuplicate, legacyUpdate)
+	require.NoError(t, err)
+
+	validator.DefaultPostgresProxyTrustedCIDRs = []string{"198.51.100.0/24"}
+	_, err = validator.ValidateCreate(t.Context(), cluster)
+	require.NoError(t, err)
+	_, err = validator.ValidateUpdate(t.Context(), explicit, cluster)
+	require.NoError(t, err)
+	require.Empty(t, cluster.Spec.PostgresProxy.TrustedCIDRs)
 }

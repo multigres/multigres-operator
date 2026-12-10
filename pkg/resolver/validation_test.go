@@ -18,16 +18,21 @@ import (
 func TestValidateTrustedProxyCIDRs(t *testing.T) {
 	t.Parallel()
 
-	if err := validateTrustedProxyCIDRs([]string{"192.0.2.10/32", "2001:db8::/32"}); err != nil {
+	if err := ValidateTrustedProxyCIDRs([]string{
+		"192.0.2.10/32", "2001:db8::/32", "::ffff:192.0.2.0/95", "::ffff:198.51.100.0/120",
+	}); err != nil {
 		t.Fatalf("valid proxy CIDRs rejected: %v", err)
 	}
-	err := validateTrustedProxyCIDRs([]string{
+	err := ValidateTrustedProxyCIDRs([]string{
 		"10.0.0.1", "10.0.0.1/8", "fd00::/129", "10.0.0.0/8",
+		"::ffff:10.2.3.4/104", "::ffff:a02:304/104",
 	})
 	for _, want := range []string{
 		`trustedCIDRs[0]: Invalid value: "10.0.0.1"`,
 		`trustedCIDRs[2]: Invalid value: "fd00::/129"`,
 		`trustedCIDRs[3]: Invalid value: "10.0.0.0/8": same network as trustedCIDRs[1]`,
+		`trustedCIDRs[4]: Invalid value: "::ffff:10.2.3.4/104": same network as trustedCIDRs[1]`,
+		`trustedCIDRs[5]: Invalid value: "::ffff:a02:304/104": same network as trustedCIDRs[1]`,
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("expected %q in error, got %v", want, err)
@@ -1608,28 +1613,6 @@ func TestResolver_ValidateClusterLogic(t *testing.T) {
 				},
 			},
 			wantErr: "invalid IP address",
-		},
-		"Postgres Proxy Invalid CIDR Rejected": {
-			cluster: &multigresv1alpha1.MultigresCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "proxy-bad-cidr", Namespace: "default"},
-				Spec: multigresv1alpha1.MultigresClusterSpec{
-					Cells: []multigresv1alpha1.CellConfig{
-						{Name: "zone-1", CellTemplate: "prod-cell"},
-					},
-					PostgresProxy: &multigresv1alpha1.PostgresProxyConfig{
-						TrustedCIDRs: []string{"10.0.0.0/8", "10.0.0.1"},
-					},
-					Databases: []multigresv1alpha1.DatabaseConfig{{
-						TableGroups: []multigresv1alpha1.TableGroupConfig{{
-							Shards: []multigresv1alpha1.ShardConfig{{
-								Name:          "s0",
-								ShardTemplate: "prod-shard",
-							}},
-						}},
-					}},
-				},
-			},
-			wantErr: `spec.postgresProxy.trustedCIDRs[1]: Invalid value: "10.0.0.1"`,
 		},
 		"External Admin Web Enabled Without ExternalIPs Warning": {
 			cluster: &multigresv1alpha1.MultigresCluster{

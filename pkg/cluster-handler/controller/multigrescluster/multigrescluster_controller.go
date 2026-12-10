@@ -68,6 +68,11 @@ type MultigresClusterReconciler struct {
 	// the immediate strategy.
 	Images images.Config
 
+	// DefaultPostgresProxyTrustedCIDRs applies to clusters whose
+	// spec.postgresProxy lists no trusted CIDRs. Empty leaves those clusters
+	// as they are.
+	DefaultPostgresProxyTrustedCIDRs []string
+
 	// CreateTopoStore overrides the default topology store factory for testing.
 	CreateTopoStore func(multigresv1alpha1.GlobalTopoServerRef) (topoclient.Store, error)
 
@@ -265,6 +270,10 @@ func (r *MultigresClusterReconciler) Reconcile(
 			err,
 		)
 		return ctrl.Result{}, err
+	}
+	if err := r.resolvePostgresProxy(cluster); err != nil {
+		// Spec changes or an operator restart can correct this configuration.
+		return ctrl.Result{}, r.markPostgresProxyFailed(ctx, cluster, err)
 	}
 
 	refreshDeletionWaitStatus := func(ctx context.Context) {

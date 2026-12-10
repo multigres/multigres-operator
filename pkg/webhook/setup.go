@@ -13,8 +13,9 @@ import (
 
 // Options contains the configuration required to set up the webhook server.
 type Options struct {
-	Namespace          string
-	ServiceAccountName string
+	Namespace                        string
+	ServiceAccountName               string
+	DefaultPostgresProxyTrustedCIDRs []string
 }
 
 // Setup configures the webhook handlers using the builder pattern.
@@ -37,6 +38,7 @@ func Setup(mgr ctrl.Manager, res *resolver.Resolver, opts Options) error {
 	// 2. Validating Webhook: MultigresCluster
 	clusterValidator := handlers.NewMultigresClusterValidator(mgr.GetClient())
 	clusterValidator.APIReader = mgr.GetAPIReader()
+	clusterValidator.DefaultPostgresProxyTrustedCIDRs = opts.DefaultPostgresProxyTrustedCIDRs
 	if err := ctrl.NewWebhookManagedBy(mgr, &multigresv1alpha1.MultigresCluster{}).
 		WithCustomValidator(clusterValidator).
 		Complete(); err != nil {

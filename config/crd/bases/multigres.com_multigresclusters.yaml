@@ -12390,15 +12390,16 @@ spec:
                       client address (--pg-tls-offload). A proxy that answers the client's
                       SSLRequest itself and forwards the TLS bytes needs it for clients that
                       send no ALPN. Multigateway still terminates TLS and authenticates the
-                      client. Requires certCommonName and at least one trustedCIDRs entry.
-                      Default: false.
+                      client. Requires certCommonName and trusted CIDRs, from trustedCIDRs or
+                      the operator's --default-postgres-proxy-trusted-cidrs; the cluster does
+                      not reconcile without them. Default: false.
                     type: boolean
                   trustedCIDRs:
                     description: |-
-                      TrustedCIDRs restricts which TCP peers may send a PROXY v2 header
-                      (--pg-trusted-proxy-cidrs), in CIDR notation. At least one entry is
-                      required when tlsOffload is enabled. Otherwise, an empty list leaves
-                      header acceptance to the runtime default, which trusts any TCP peer.
+                      TrustedCIDRs lists the TCP peers that may send a PROXY v2 header
+                      (--pg-trusted-proxy-cidrs), in CIDR notation. When empty, the
+                      operator's --default-postgres-proxy-trusted-cidrs applies. With neither
+                      set, no flag is passed and the gateway's own default decides.
                       Write IPv4 octets and prefix lengths without leading zeros.
                     items:
                       format: cidr
@@ -12408,11 +12409,6 @@ spec:
                     type: array
                     x-kubernetes-list-type: set
                 type: object
-                x-kubernetes-validations:
-                - message: postgresProxy.tlsOffload requires at least one trustedCIDRs
-                    entry
-                  rule: '!has(self.tlsOffload) || !self.tlsOffload || (has(self.trustedCIDRs)
-                    && size(self.trustedCIDRs) > 0)'
               postgresSuperuser:
                 default: postgres
                 description: |-
