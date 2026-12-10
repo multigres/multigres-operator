@@ -124,7 +124,9 @@ jobs:
 
   e2e-build:
     name: E2E build
-    runs-on: ubuntu-latest
+    # Resource-intensive job. A private mirror or a fork can set the repository
+    # variable CI_HEAVY_RUNNER to the label of a larger runner.
+    runs-on: ${{ vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
