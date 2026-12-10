@@ -43,6 +43,8 @@ jobs:
       - name: Upload test results to Trunk
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         uses: ./.github/actions/upload-test-results
+        env:
+          TRUNK_TEST_COLLECTION_ID: ${{ vars.TRUNK_TEST_COLLECTION_ID }}
         with:
           json-file: ${{ runner.temp }}/unit-tests.jsonl
           previous-step-outcome: ${{ steps.tests.outcome }}
@@ -55,6 +57,8 @@ jobs:
       - name: Upload observer test results to Trunk
         if: ${{ !cancelled() && steps.observer-tests.outcome != 'skipped' }}
         uses: ./.github/actions/upload-test-results
+        env:
+          TRUNK_TEST_COLLECTION_ID: ${{ vars.TRUNK_TEST_COLLECTION_ID }}
         with:
           json-file: ${{ runner.temp }}/observer-tests.jsonl
           previous-step-outcome: ${{ steps.observer-tests.outcome }}
