@@ -17,7 +17,7 @@ func TestResolvePostgresProxy(t *testing.T) {
 		proxy    *multigresv1alpha1.PostgresProxyConfig
 		defaults []string
 		want     *multigresv1alpha1.PostgresProxyConfig
-		wantErr  error
+		wantErr  string
 	}{
 		"no proxy and no default stays unset": {},
 		"default fills a cluster with no proxy block": {
@@ -45,7 +45,7 @@ func TestResolvePostgresProxy(t *testing.T) {
 		},
 		"offload without any CIDRs is refused": {
 			proxy:   &multigresv1alpha1.PostgresProxyConfig{TLSOffload: ptr.To(true)},
-			wantErr: errTLSOffloadWithoutTrustedCIDRs,
+			wantErr: "TLS offload requires trusted CIDRs",
 		},
 	}
 	for name, tc := range tests {
@@ -56,8 +56,8 @@ func TestResolvePostgresProxy(t *testing.T) {
 			r := &MultigresClusterReconciler{DefaultPostgresProxyTrustedCIDRs: tc.defaults}
 
 			err := r.resolvePostgresProxy(cluster)
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)

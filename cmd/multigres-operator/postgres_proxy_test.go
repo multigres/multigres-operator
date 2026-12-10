@@ -28,6 +28,10 @@ func TestParseTrustedCIDRs(t *testing.T) {
 		"leading zero":   {value: "10.0.0.0/08", wantErr: true},
 		"duplicate":      {value: "fd00::/8,fd00::/8", wantErr: true},
 		"same network":   {value: "10.0.0.0/8,10.1.2.3/8", wantErr: true},
+		"mapped IPv4":    {value: "::ffff:192.0.2.0/120", want: []string{"::ffff:192.0.2.0/120"}},
+		"mapped duplicate": {
+			value: "192.0.2.0/24, ::ffff:192.0.2.1/120", wantErr: true,
+		},
 		"at the limit":   {value: cidrList(32), want: strings.Split(cidrList(32), ",")},
 		"over the limit": {value: cidrList(33), wantErr: true},
 	}

@@ -616,8 +616,9 @@ func main() {
 	// 4. Register Webhook Handlers
 	if webhookEnabled {
 		if err := multigreswebhook.Setup(mgr, globalResolver, multigreswebhook.Options{
-			Namespace:          webhookServiceNamespace,
-			ServiceAccountName: webhookServiceAccount,
+			Namespace:                        webhookServiceNamespace,
+			ServiceAccountName:               webhookServiceAccount,
+			DefaultPostgresProxyTrustedCIDRs: defaultPostgresProxyTrustedCIDRs,
 		}); err != nil {
 			setupLog.Error(err, "unable to set up webhook")
 			os.Exit(1)

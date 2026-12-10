@@ -5,12 +5,15 @@ package multigrescluster
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
@@ -66,17 +69,24 @@ func TestPostgresProxyFailureReachesStatus(t *testing.T) {
 	}
 
 	// The operator restarts without a default.
-	r := &MultigresClusterReconciler{
-		Client:   c,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(10),
+	recorder := record.NewFakeRecorder(20)
+	r := &MultigresClusterReconciler{Client: c, Scheme: scheme, Recorder: recorder}
+	request := ctrl.Request{NamespacedName: key}
+	for range 2 {
+		result, err := r.Reconcile(ctx, request)
+		require.NoError(t, err)
+		require.Equal(t, ctrl.Result{}, result)
 	}
-	cur := get()
-	err := r.resolvePostgresProxy(cur)
-	if err == nil {
-		t.Fatal("resolvePostgresProxy accepted TLS offload without trusted CIDRs")
+
+	// Subsequent watch events must not repeat the warning for the same failure.
+	var warnings []string
+	for len(recorder.Events) > 0 {
+		if event := <-recorder.Events; strings.HasPrefix(event, "Warning FailedApply ") {
+			warnings = append(warnings, event)
+		}
 	}
-	r.markPostgresProxyFailed(ctx, cur, err, testLogger{})
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0], "TLS offload requires trusted CIDRs")
 
 	got := get()
 	if got.Status.Phase != multigresv1alpha1.PhaseDegraded {

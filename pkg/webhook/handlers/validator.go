@@ -28,8 +28,9 @@ import (
 
 // MultigresClusterValidator validates Create and Update events for MultigresClusters.
 type MultigresClusterValidator struct {
-	Client    client.Client
-	APIReader client.Reader
+	Client                           client.Client
+	APIReader                        client.Reader
+	DefaultPostgresProxyTrustedCIDRs []string
 }
 
 var _ webhook.CustomValidator = &MultigresClusterValidator{}
@@ -51,7 +52,7 @@ func (v *MultigresClusterValidator) ValidateCreate(
 			multigresv1alpha1.AnnotationDefaultBackupKeyPrefix,
 		)
 	}
-	return v.validate(ctx, obj)
+	return v.validate(ctx, nil, obj)
 }
 
 // ValidateUpdate validates a MultigresCluster on update, including storage shrink and etcd replica checks.
@@ -59,7 +60,8 @@ func (v *MultigresClusterValidator) ValidateUpdate(
 	ctx context.Context,
 	oldObj, newObj runtime.Object,
 ) (admission.Warnings, error) {
-	if oldCluster, ok := oldObj.(*multigresv1alpha1.MultigresCluster); ok {
+	oldCluster, _ := oldObj.(*multigresv1alpha1.MultigresCluster)
+	if oldCluster != nil {
 		if newCluster, ok := newObj.(*multigresv1alpha1.MultigresCluster); ok {
 			if err := v.validateBackupDefaultUpdate(ctx, oldCluster, newCluster); err != nil {
 				return nil, err
@@ -83,7 +85,7 @@ func (v *MultigresClusterValidator) ValidateUpdate(
 			}
 		}
 	}
-	warnings, err := v.validate(ctx, newObj)
+	warnings, err := v.validate(ctx, oldCluster, newObj)
 	if err != nil {
 		return warnings, err
 	}
@@ -107,6 +109,7 @@ func (v *MultigresClusterValidator) ValidateDelete(
 
 func (v *MultigresClusterValidator) validate(
 	ctx context.Context,
+	oldCluster *multigresv1alpha1.MultigresCluster,
 	obj runtime.Object,
 ) (admission.Warnings, error) {
 	start := time.Now()
@@ -145,6 +148,12 @@ func (v *MultigresClusterValidator) validate(
 		return nil, err
 	}
 
+	if err := v.validatePostgresProxy(oldCluster, cluster.Spec.PostgresProxy); err != nil {
+		monitoring.RecordSpanError(span, err)
+		monitoring.RecordWebhookRequest("VALIDATE", "MultigresCluster", err, time.Since(start))
+		return nil, err
+	}
+
 	// 3. Deep Logic Validation (Safety Checks)
 	{
 		_, childSpan := monitoring.StartChildSpan(ctx, "Webhook.ValidateLogic")
@@ -164,6 +173,22 @@ func (v *MultigresClusterValidator) validate(
 	monitoring.RecordWebhookRequest("VALIDATE", "MultigresCluster", nil, time.Since(start))
 	logger.V(1).Info("validation webhook complete", "duration", time.Since(start).String())
 	return nil, nil
+}
+
+func (v *MultigresClusterValidator) validatePostgresProxy(
+	oldCluster *multigresv1alpha1.MultigresCluster,
+	proxy *multigresv1alpha1.PostgresProxyConfig,
+) error {
+	// Existing clusters can lose the operator default or predate mapped CIDR
+	// normalization. Unchanged settings must still allow finalizer updates.
+	if proxy == nil || (oldCluster != nil &&
+		apiequality.Semantic.DeepEqual(oldCluster.Spec.PostgresProxy, proxy)) {
+		return nil
+	}
+	if err := resolver.ValidateTrustedProxyCIDRs(proxy.TrustedCIDRs); err != nil {
+		return err
+	}
+	return resolver.ValidatePostgresProxyTLSOffload(proxy, v.DefaultPostgresProxyTrustedCIDRs)
 }
 
 func (v *MultigresClusterValidator) validateTemplatesExist(

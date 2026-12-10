@@ -272,16 +272,8 @@ func (r *MultigresClusterReconciler) Reconcile(
 		return ctrl.Result{}, err
 	}
 	if err := r.resolvePostgresProxy(cluster); err != nil {
-		l.Error(err, "Failed to resolve PostgreSQL proxy settings")
-		r.markPostgresProxyFailed(ctx, cluster, err, l)
-		r.Recorder.Eventf(
-			cluster,
-			"Warning",
-			"FailedApply",
-			"Failed to resolve PostgreSQL proxy settings: %v",
-			err,
-		)
-		return ctrl.Result{}, err
+		// Spec changes or an operator restart can correct this configuration.
+		return ctrl.Result{}, r.markPostgresProxyFailed(ctx, cluster, err)
 	}
 	{
 		ctx, childSpan := monitoring.StartChildSpan(

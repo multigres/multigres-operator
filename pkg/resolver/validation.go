@@ -308,15 +308,6 @@ func (r *Resolver) ValidateClusterLogic(
 	}
 
 	// ------------------------------------------------------------------
-	// 0d2. PostgreSQL Proxy Validation
-	// ------------------------------------------------------------------
-	if proxy := cluster.Spec.PostgresProxy; proxy != nil {
-		if err := validateTrustedProxyCIDRs(proxy.TrustedCIDRs); err != nil {
-			return nil, err
-		}
-	}
-
-	// ------------------------------------------------------------------
 	// 0e. Resource Limits Validation (Top-Level Components)
 	// ------------------------------------------------------------------
 	if cluster.Spec.GlobalTopoServer != nil &&
@@ -683,9 +674,28 @@ func (r *Resolver) ValidateClusterLogic(
 	return warnings, nil
 }
 
-// validateTrustedProxyCIDRs uses the gateway's parser and compares network ranges.
-func validateTrustedProxyCIDRs(cidrs []string) error {
+// ValidatePostgresProxyTLSOffload requires either explicit or operator-default
+// trusted CIDRs when TLS offload is enabled.
+func ValidatePostgresProxyTLSOffload(
+	proxy *multigresv1alpha1.PostgresProxyConfig,
+	defaults []string,
+) error {
+	if proxy.TLSOffloadEnabled() && len(proxy.TrustedCIDRs) == 0 && len(defaults) == 0 {
+		return field.Required(
+			field.NewPath("spec", "postgresProxy", "trustedCIDRs"),
+			"TLS offload requires trusted CIDRs in the spec or via --default-postgres-proxy-trusted-cidrs",
+		)
+	}
+	return nil
+}
+
+// ValidateTrustedProxyCIDRs checks the API limit and compares parsed networks
+// using the gateway's IPv4-mapped IPv6 normalization.
+func ValidateTrustedProxyCIDRs(cidrs []string) error {
 	path := field.NewPath("spec", "postgresProxy", "trustedCIDRs")
+	if len(cidrs) > multigresv1alpha1.MaxTrustedCIDRs {
+		return field.TooMany(path, len(cidrs), multigresv1alpha1.MaxTrustedCIDRs)
+	}
 	firstIndex := make(map[netip.Prefix]int, len(cidrs))
 	var errs field.ErrorList
 	for i, cidr := range cidrs {
@@ -693,6 +703,9 @@ func validateTrustedProxyCIDRs(cidrs []string) error {
 		if err != nil {
 			errs = append(errs, field.Invalid(path.Index(i), cidr, "must be an IPv4 or IPv6 CIDR"))
 			continue
+		}
+		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
 		}
 		network := prefix.Masked()
 		if first, found := firstIndex[network]; found {
