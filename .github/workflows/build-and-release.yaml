@@ -171,8 +171,11 @@ jobs:
           grype-version: v0.121.1
           severity-cutoff: high
           output-file: grype.sarif
+      # The scan above gates the job. This step only reports the findings to
+      # code scanning. A repository without code scanning, for example a
+      # private mirror or a fork, sets DISABLE_SARIF_UPLOAD to "true".
       - name: Upload vulnerability findings
-        if: ${{ !cancelled() && hashFiles('grype.sarif') != '' }}
+        if: ${{ !cancelled() && hashFiles('grype.sarif') != '' && vars.DISABLE_SARIF_UPLOAD != 'true' }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: grype.sarif
