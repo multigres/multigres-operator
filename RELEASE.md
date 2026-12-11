@@ -24,6 +24,28 @@ Download the rolling installer, then follow the verification steps below before 
 curl -LO https://github.com/multigres/multigres-operator/releases/download/current/install.yaml
 ```
 
+#### Mirroring the image to Amazon ECR (optional)
+
+A repository can copy the image of each `main` commit to Amazon ECR. This is off unless the repository variable `IMAGE_MIRROR_TARGETS` is set, so this repository and its forks do nothing by default. The variable is a JSON list. Each item has:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `image` | yes | `<account>.dkr.ecr.<region>.amazonaws.com/<repository>`. The region of the job is taken from this host. |
+| `role` | yes | ARN of the IAM role to assume with GitHub OIDC. The role must be allowed to push to the repository and to describe its images. |
+| `name` | no | A label for the job. |
+| `environment` | no | A repository environment for the job, for example one that only allows `main`. |
+
+```json
+[
+  {"image": "111111111111.dkr.ecr.us-east-1.amazonaws.com/operator", "role": "arn:aws:iam::111111111111:role/push-role"},
+  {"image": "222222222222.dkr.ecr.us-east-1.amazonaws.com/operator", "role": "arn:aws:iam::222222222222:role/push-role", "environment": "production"}
+]
+```
+
+After the current lane has published the image, one job for each item copies `ghcr.io/<repository>:<full commit SHA>` to `<image>:<full commit SHA>` by digest, and checks that the copy has the same digest. The job needs no checkout and no secret. It can request an OIDC token and read packages, and nothing else.
+
+The ECR repository must be immutable. If the tag already exists with the same digest, the job does nothing. If it exists with another digest, the job fails and does not overwrite it. A failed job can be re-run.
+
 ### Stable lane (manual)
 
 Semver tag pushes (`vX.Y.Z`) trigger the stable lane, which:
