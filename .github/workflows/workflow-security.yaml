@@ -36,4 +36,4 @@ jobs:
           advanced-security: false
           min-severity: low
       - name: Exercise workflow trust boundaries
-        run: node --test scripts/workflow-security.test.js
+        run: node --test scripts/workflow-security.test.js scripts/mirror-images.test.js
