@@ -1,6 +1,6 @@
 module github.com/multigres/multigres-operator
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/evanphx/json-patch/v5 v5.9.11
