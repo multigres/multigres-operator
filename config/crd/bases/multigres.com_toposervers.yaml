@@ -50,6 +50,19 @@ spec:
             description: TopoServerSpec defines the desired state of TopoServer (Child
               CR).
             properties:
+              auth:
+                description: |-
+                  Auth turns on certificate-based etcd authorization for this managed
+                  topology server. It requires TLS.
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled turns on etcd authentication and per-cluster permissions.
+                      Once true, it cannot be set to false or removed.
+                    type: boolean
+                required:
+                - enabled
+                type: object
               etcd:
                 description: Etcd defines the configuration if using Etcd.
                 properties:
@@ -1429,6 +1442,12 @@ spec:
                     && size(self.issuerName) > 0)'
             type: object
             x-kubernetes-validations:
+            - message: managed authorization cannot be disabled after being requested
+              rule: '!(has(oldSelf.auth) && has(oldSelf.auth.enabled) && oldSelf.auth.enabled)
+                || (has(self.auth) && has(self.auth.enabled) && self.auth.enabled)'
+            - message: managed authorization requires topology TLS
+              rule: '!has(self.auth) || !self.auth.enabled || (has(self.tls) && has(self.tls.enabled)
+                && self.tls.enabled)'
             - message: must specify 'etcd' configuration
               rule: has(self.etcd)
           status:

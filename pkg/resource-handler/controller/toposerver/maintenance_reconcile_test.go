@@ -52,7 +52,7 @@ func TestReconcileRepairsMaintenanceDependencies(t *testing.T) {
 				if err := r.Update(t.Context(), ts); err != nil {
 					t.Fatal(err)
 				}
-				desired, err := BuildStatefulSet(ts, r.Scheme)
+				desired, err := BuildStatefulSet(ts, r.Scheme, ClientListenerOpen)
 				if err != nil {
 					t.Fatal(err)
 				}

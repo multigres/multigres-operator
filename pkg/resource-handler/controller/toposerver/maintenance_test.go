@@ -83,7 +83,7 @@ func maintenanceFixture(
 	ts.Spec.Etcd.Maintenance = &multigresv1alpha1.EtcdMaintenanceConfig{
 		DefragmentationEnabled: ptr.To(true),
 	}
-	sts, err := BuildStatefulSet(ts, scheme)
+	sts, err := BuildStatefulSet(ts, scheme, ClientListenerOpen)
 	if err != nil {
 		t.Fatal(err)
 	}
