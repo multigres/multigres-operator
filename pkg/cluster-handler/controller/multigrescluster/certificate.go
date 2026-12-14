@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -235,8 +236,9 @@ func topoClientSPIFFEPath(cluster *multigresv1alpha1.MultigresCluster) string {
 }
 
 // issuesTopoClientCert reports whether the operator issues the topology
-// client certificate and checks configured roots against the shortened
-// certificate prefix.
+// client certificate. It checks configured roots against the certificate
+// prefix when that prefix is shortened, and on a server whose authorization has
+// started, which grants nothing outside it.
 func (r *MultigresClusterReconciler) issuesTopoClientCert(
 	ctx context.Context,
 	cluster *multigresv1alpha1.MultigresCluster,
@@ -272,10 +274,12 @@ func (r *MultigresClusterReconciler) issuesTopoClientCert(
 	}
 	// Changing a saved root would abandon its existing keys.
 	// Reject roots outside the certificate prefix.
-	if roots == unbounded {
-		return true, nil
+	shortened := roots != unbounded
+	globalAuth, err := r.globalTopoAuthStarted(ctx, cluster, spec)
+	if err != nil {
+		return false, err
 	}
-	if !strings.HasPrefix(globalRoot, roots.KeyPrefix()) {
+	if (shortened || globalAuth) && !strings.HasPrefix(globalRoot+"/", roots.KeyPrefix()) {
 		return false, fmt.Errorf(
 			"configured topology root %q is outside certificate identity %q; set the global topology root to %q and migrate any existing topology data",
 			globalRoot,
@@ -287,13 +291,18 @@ func (r *MultigresClusterReconciler) issuesTopoClientCert(
 		cell.CellTemplate = cluster.Spec.EffectiveCellTemplate(cell.CellTemplate)
 		_, _, local, err := res.ResolveCell(ctx, cluster, &cell)
 		if err != nil {
+			// The Cell reconcile reports it, for a cluster not checked here.
+			if !shortened {
+				continue
+			}
 			return false, fmt.Errorf(
 				"resolving cell %q topology for certificate: %w",
 				cell.Name,
 				err,
 			)
 		}
-		if local == nil {
+		if local == nil || !shortened && (local.External == nil ||
+			!r.anyTopoAuthStarted(ctx, cluster.Namespace, local.External.Endpoints)) {
 			continue
 		}
 		var localRoot string
@@ -302,7 +311,7 @@ func (r *MultigresClusterReconciler) issuesTopoClientCert(
 		} else if local.External != nil {
 			localRoot = local.External.RootPath
 		}
-		if localRoot != "" && !strings.HasPrefix(localRoot, roots.KeyPrefix()) {
+		if localRoot != "" && !strings.HasPrefix(localRoot+"/", roots.KeyPrefix()) {
 			return false, fmt.Errorf(
 				"cell %q topology root %q is outside certificate identity %q; align the cell topology root and migrate any existing topology data",
 				cell.Name,
@@ -312,6 +321,30 @@ func (r *MultigresClusterReconciler) issuesTopoClientCert(
 		}
 	}
 	return true, nil
+}
+
+// globalTopoAuthStarted reports whether authorization has started on the
+// cluster's own or referenced global topology server.
+func (r *MultigresClusterReconciler) globalTopoAuthStarted(
+	ctx context.Context,
+	cluster *multigresv1alpha1.MultigresCluster,
+	spec *multigresv1alpha1.GlobalTopoServerSpec,
+) (bool, error) {
+	if spec.External != nil {
+		return r.anyTopoAuthStarted(ctx, cluster.Namespace, spec.External.Endpoints), nil
+	}
+	existing, err := r.existingGlobalTopoServer(ctx, cluster)
+	return existing != nil && topology.AuthStarted(existing), err
+}
+
+func (r *MultigresClusterReconciler) anyTopoAuthStarted(
+	ctx context.Context,
+	namespace string,
+	endpoints []multigresv1alpha1.EndpointUrl,
+) bool {
+	return slices.ContainsFunc(
+		r.referencedTopoServers(ctx, namespace, endpoints), topology.AuthStarted,
+	)
 }
 
 // issuerName returns the cluster's configured cert-manager ClusterIssuer

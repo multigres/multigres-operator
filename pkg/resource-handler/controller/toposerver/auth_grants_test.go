@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	api "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/testutil"
@@ -53,6 +54,15 @@ func authGrantReconciler(t *testing.T, objects ...client.Object) *TopoServerReco
 		WithIndex(&api.MultigresCluster{}, clusterTopologyServerIndex, clusterTopologyServerKeys).
 		WithObjects(objects...).Build()
 	return &TopoServerReconciler{Client: c, APIReader: c}
+}
+
+// desiredEtcdGrants discovers grants as a pass over ts does outside activation.
+func desiredEtcdGrants(
+	ctx context.Context,
+	reader client.Reader,
+	ts *api.TopoServer,
+) ([]etcdIdentityGrant, []clusterRefusal, error) {
+	return discoverEtcdGrants(ctx, reader, ts, ts.Status.AuthEnabled)
 }
 
 func controllerRef(kind string, owner client.Object) []metav1.OwnerReference {
@@ -223,6 +233,57 @@ func TestDesiredEtcdGrantsShapes(t *testing.T) {
 	}
 }
 
+func TestTopologyAuthRejectsUnmanagedClientIdentities(t *testing.T) {
+	for _, scenario := range []string{"global client secret", "TLS disabled", "desired local endpoint", "live local endpoint"} {
+		t.Run(scenario, func(t *testing.T) {
+			cluster := authGrantCluster("custom", "custom")
+			global := cluster.Spec.GlobalTopoServer.External
+			global.ClientCertSecret = "custom-client"
+			objects := []client.Object{authGrantCluster("valid", "valid"), cluster}
+			switch scenario {
+			case "TLS disabled":
+				cluster.Spec.TopoTLS = nil
+				global.ClientCertSecret = ""
+			case "desired local endpoint", "live local endpoint":
+				global.Endpoints = []api.EndpointUrl{"https://other.stores:2379"}
+				local := &api.LocalTopoServerSpec{External: &api.ExternalTopoServerSpec{
+					Endpoints: []api.EndpointUrl{"https://shared.stores:2379"},
+					RootPath:  "/multigres/custom/zone",
+				}}
+				if scenario == "desired local endpoint" {
+					cluster.Spec.Cells = []api.CellConfig{{
+						Name: "zone",
+						Spec: &api.CellInlineSpec{LocalTopoServer: local},
+					}}
+				} else {
+					objects = append(objects, &api.Cell{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "zone", Namespace: cluster.Namespace,
+							Labels: map[string]string{
+								metadata.LabelMultigresCluster: cluster.Name,
+							},
+						},
+						Spec: api.CellSpec{Name: "zone", TopoServer: local},
+					})
+				}
+			}
+			r, ts, _, auth := authReconcileFixture(t)
+			for _, object := range objects {
+				require.NoError(t, r.Create(t.Context(), object))
+			}
+			ready, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+			require.ErrorContains(
+				t,
+				err,
+				"an operator-issued topology client certificate is required",
+			)
+			require.False(t, ready)
+			require.False(t, ts.Status.AuthEnabled)
+			require.Empty(t, auth.mutations)
+		})
+	}
+}
+
 func TestDesiredEtcdGrantsManagedOwner(t *testing.T) {
 	for _, scenario := range []string{"cluster owns global", "cell owns local"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -389,6 +450,7 @@ func TestDesiredEtcdGrantsSkipsStrayCellsOnceActive(t *testing.T) {
 	require.Equal(t, []clusterRefusal{
 		strayCellRefusal(client.ObjectKeyFromObject(stray)),
 	}, refused)
+	require.False(t, refusesCluster(refused, client.ObjectKeyFromObject(tenant)))
 	require.ErrorContains(
 		t, &refusedClustersError{refused: refused}, "projects/tenant is a Cell with no owner",
 	)
@@ -667,6 +729,108 @@ func TestActivationDiscoversReferencingClustersWithoutCells(t *testing.T) {
 	}
 }
 
+func TestActivationBlocksOnUnresolvedInlineTopologyReference(t *testing.T) {
+	for name, configure := range map[string]func(*api.MultigresCluster){
+		"global": func(cluster *api.MultigresCluster) {
+			cluster.Spec.GlobalTopoServer.TemplateRef = "missing"
+		},
+		"local": func(cluster *api.MultigresCluster) {
+			cluster.Spec.GlobalTopoServer.External.Endpoints = []api.EndpointUrl{"other.stores:2379"}
+			cluster.Spec.Cells = []api.CellConfig{{
+				Name:         "zone",
+				CellTemplate: "missing",
+				Spec: &api.CellInlineSpec{LocalTopoServer: &api.LocalTopoServerSpec{
+					External: &api.ExternalTopoServerSpec{
+						Endpoints: []api.EndpointUrl{"shared.stores:2379"},
+					},
+				}},
+			}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r, ts, _, auth := authReconcileFixture(t)
+			cluster := authGrantCluster("unresolved", "unresolved")
+			configure(cluster)
+			require.NoError(t, r.Create(ctx, cluster))
+
+			ready, err := r.reconcileTopologyAuth(ctx, ts, authListener{})
+			require.ErrorContains(t, err, "missing")
+			require.False(t, ready)
+			require.False(t, ts.Status.AuthEnabled)
+			require.Empty(t, auth.mutations)
+		})
+	}
+}
+
+func TestActivationRequiresUncachedDiscovery(t *testing.T) {
+	for _, noReader := range []bool{false, true} {
+		name := "uncached tenant omitted from cache"
+		if noReader {
+			name = "no uncached reader"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, ts, known, auth := authReconcileFixture(t)
+			wantError := "without an uncached API reader"
+			if noReader {
+				r.APIReader = nil
+			} else {
+				hidden := authGrantCluster("", "hidden")
+				r.APIReader = authConfirmationReader(t, r, known, hidden)
+				wantError = "projects/hidden"
+			}
+			ready, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+			require.ErrorContains(t, err, wantError)
+			require.False(t, ready)
+			require.False(t, ts.Status.AuthEnabled)
+			require.Empty(t, ts.Status.AuthIdentities)
+			require.Empty(t, auth.mutations)
+		})
+	}
+}
+
+func TestReactivationRequiresUncachedDiscovery(t *testing.T) {
+	for _, newCluster := range []bool{false, true} {
+		name := "existing etcd disabled"
+		if newCluster {
+			name = "replacement etcd"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r, ts, known, auth := authReconcileFixture(t)
+			ready, err := r.reconcileTopologyAuth(ctx, ts, authListener{})
+			require.NoError(t, err)
+			require.True(t, ready)
+			require.True(t, ts.Status.AuthEnabled)
+
+			auth.enabled = false
+			if newCluster {
+				auth.clusterID++
+				clear(auth.users)
+				clear(auth.roles)
+			}
+			auth.mutations = nil
+			hidden := authGrantCluster("", "hidden")
+			r.APIReader = authConfirmationReader(t, r, known, hidden)
+			ready, err = r.reconcileTopologyAuth(ctx, ts, authListener{})
+			require.ErrorContains(t, err, "projects/hidden")
+			require.False(t, ready)
+			require.False(t, auth.enabled)
+			require.False(t, ts.Status.AuthEnabled)
+			require.Empty(t, auth.mutations)
+
+			hidden = authGrantCluster("hidden", "hidden")
+			r.APIReader = authConfirmationReader(t, r, known, hidden)
+			ready, err = r.reconcileTopologyAuth(ctx, ts, authListener{})
+			require.NoError(t, err)
+			require.True(t, ready)
+			require.True(t, auth.enabled)
+			require.Contains(t, auth.roles, "/multigres/hidden")
+			require.Contains(t, ts.Status.AuthIdentities, "/multigres/hidden")
+		})
+	}
+}
+
 func TestSharedSourceGrantRequiresTrackedOperatorCredential(t *testing.T) {
 	for name, tc := range map[string]struct {
 		contributor     string
@@ -906,6 +1070,116 @@ func TestCellTopologyServers(t *testing.T) {
 			require.Equal(t, keys, cellTopologyServerKeys(cell))
 		})
 	}
+}
+
+func TestHeadlessSuffixedServerNames(t *testing.T) {
+	for name, tc := range map[string]struct {
+		server   string
+		endpoint string
+	}{
+		"server named shared-headless by its client Service": {
+			server: "shared-headless", endpoint: "https://shared-headless.stores:2379",
+		},
+		"server named shared-headless by its pod": {
+			server:   "shared-headless",
+			endpoint: "https://shared-headless-0.shared-headless-headless.stores.svc:2379",
+		},
+		"server named shared by its headless Service": {
+			server: "shared", endpoint: "https://shared-headless.stores:2379",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := authGrantCluster("proj_123", "one")
+			roots, err := topology.ForCluster(cluster)
+			require.NoError(t, err)
+			root, err := roots.Cell("a")
+			require.NoError(t, err)
+			cell := &api.Cell{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "a", Namespace: cluster.Namespace,
+					Labels: map[string]string{metadata.LabelMultigresCluster: cluster.Name},
+				},
+				Spec: api.CellSpec{
+					Name: "a",
+					GlobalTopoServer: api.GlobalTopoServerRef{
+						Address: tc.endpoint, RootPath: roots.Global(),
+					},
+					TopoServer: &api.LocalTopoServerSpec{External: &api.ExternalTopoServerSpec{
+						Endpoints: []api.EndpointUrl{api.EndpointUrl(tc.endpoint)},
+						RootPath:  root,
+					}},
+				},
+			}
+			ts := &api.TopoServer{
+				ObjectMeta: metav1.ObjectMeta{Name: tc.server, Namespace: "stores"},
+				Spec:       api.TopoServerSpec{Auth: &api.TopoServerAuthSpec{Enabled: true}},
+			}
+			r := authGrantReconciler(t, cluster, cell, ts)
+
+			grants, _, err := desiredEtcdGrants(context.Background(), r.Client, ts)
+			require.NoError(t, err)
+			require.Len(t, grants, 1)
+			require.Equal(t, roots.ClusterRoot(), grants[0].Name)
+
+			require.Equal(
+				t,
+				[]reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(ts)}},
+				r.authManagedTopoServersForCell(context.Background(), cell),
+			)
+		})
+	}
+}
+
+func TestAuthManagedTopoServersForCell(t *testing.T) {
+	server := func(name string) *api.TopoServer {
+		return &api.TopoServer{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "stores"}}
+	}
+	requested := server("requested")
+	requested.Spec.Auth = &api.TopoServerAuthSpec{Enabled: true}
+	activated := server("activated")
+	activated.Status.AuthEnabled = true
+	cell := &api.Cell{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "projects"},
+		Spec: api.CellSpec{
+			GlobalTopoServer: api.GlobalTopoServerRef{Address: "https://requested.stores:2379"},
+			TopoServer: &api.LocalTopoServerSpec{External: &api.ExternalTopoServerSpec{
+				Endpoints: []api.EndpointUrl{
+					"https://activated.stores:2379",
+					"https://plain.stores:2379",
+					"https://missing.stores:2379",
+				},
+			}},
+		},
+	}
+	request := func(name string) reconcile.Request {
+		return reconcile.Request{
+			NamespacedName: types.NamespacedName{Namespace: "stores", Name: name},
+		}
+	}
+
+	r := authGrantReconciler(t, requested, activated, server("plain"))
+	require.Equal(
+		t,
+		[]reconcile.Request{request("requested"), request("activated")},
+		r.authManagedTopoServersForCell(context.Background(), cell),
+	)
+	require.Empty(t, r.authManagedTopoServersForCell(context.Background(), requested))
+
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(
+			context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption,
+		) error {
+			return errors.New("cache unavailable")
+		},
+	})
+	require.Equal(
+		t,
+		[]reconcile.Request{
+			request("requested"), request("activated"), request("plain"), request("missing"),
+		},
+		r.authManagedTopoServersForCell(context.Background(), cell),
+		"an unreadable TopoServer is enqueued rather than skipped",
+	)
 }
 
 // A template-only tenant whose CellTemplate read fails may reference the

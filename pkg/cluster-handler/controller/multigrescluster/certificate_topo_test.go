@@ -167,6 +167,105 @@ func TestReconcileCertificatePreservesExplicitLongRoot(t *testing.T) {
 	)
 }
 
+func TestReconcileCertificateChecksRootsOnceTopoAuthStarted(t *testing.T) {
+	const outside = "/custom/root"
+	external := func(server, root string) *multigresv1alpha1.ExternalTopoServerSpec {
+		return &multigresv1alpha1.ExternalTopoServerSpec{
+			Endpoints: []multigresv1alpha1.EndpointUrl{
+				multigresv1alpha1.EndpointUrl("https://" + server + ".stores.svc:2379"),
+			},
+			RootPath: root,
+		}
+	}
+	cellOn := func(server, root string) []multigresv1alpha1.CellConfig {
+		return []multigresv1alpha1.CellConfig{{
+			Name: "zone-a",
+			Spec: &multigresv1alpha1.CellInlineSpec{
+				LocalTopoServer: &multigresv1alpha1.LocalTopoServerSpec{
+					External: external(server, root),
+				},
+			},
+		}}
+	}
+	tests := map[string]struct {
+		global  *multigresv1alpha1.GlobalTopoServerSpec
+		cells   []multigresv1alpha1.CellConfig
+		wantErr string
+	}{
+		"global root on a server with auth on": {
+			global: &multigresv1alpha1.GlobalTopoServerSpec{
+				External: external("active", outside),
+			},
+			wantErr: `configured topology root "/custom/root" is outside`,
+		},
+		"global root on the cluster's own server with auth on": {
+			global: &multigresv1alpha1.GlobalTopoServerSpec{
+				Etcd: &multigresv1alpha1.EtcdSpec{RootPath: outside},
+			},
+			wantErr: `configured topology root "/custom/root" is outside`,
+		},
+		"cell root on a server with auth on": {
+			global:  &multigresv1alpha1.GlobalTopoServerSpec{External: external("plain", outside)},
+			cells:   cellOn("active", outside),
+			wantErr: `cell "zone-a" topology root "/custom/root" is outside`,
+		},
+		"roots inside the project": {
+			global: &multigresv1alpha1.GlobalTopoServerSpec{
+				External: external("active", "/multigres/proj_123"),
+			},
+			cells: cellOn("active", "/multigres/proj_123/zone-a"),
+		},
+		"server where auth is only requested": {
+			global: &multigresv1alpha1.GlobalTopoServerSpec{
+				External: external("requested", outside),
+			},
+			cells: cellOn("requested", outside),
+		},
+		"server without auth": {
+			global: &multigresv1alpha1.GlobalTopoServerSpec{External: external("plain", outside)},
+			cells:  cellOn("plain", outside),
+		},
+		"unresolved cell template": {
+			global: &multigresv1alpha1.GlobalTopoServerSpec{External: external("plain", outside)},
+			cells: []multigresv1alpha1.CellConfig{{
+				Name: "zone-a", CellTemplate: "missing",
+			}},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cluster := topoTLSCluster("cluster", "default", map[string]string{
+				metadata.AnnotationProjectRef: "proj_123",
+			})
+			cluster.Spec.GlobalTopoServer, cluster.Spec.Cells = tc.global, tc.cells
+			requested := multigresv1alpha1.TopoServerSpec{
+				Auth: &multigresv1alpha1.TopoServerAuthSpec{Enabled: true},
+			}
+			active := authTopoServer("active", "stores", requested)
+			active.Status.AuthEnabled = true
+			own := authTopoServer("cluster-global-topo", "default", requested)
+			own.Status.AuthEnabled = true
+			scheme := setupScheme()
+			r := &MultigresClusterReconciler{
+				Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+					cluster, active, own,
+					authTopoServer("requested", "stores", requested),
+					authTopoServer("plain", "stores", multigresv1alpha1.TopoServerSpec{}),
+				).WithStatusSubresource(cluster).Build(),
+				Scheme:   scheme,
+				Recorder: record.NewFakeRecorder(10),
+			}
+
+			err := r.reconcileCertificate(t.Context(), cluster)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func topoTLSCluster(
 	name, namespace string,
 	annotations map[string]string,

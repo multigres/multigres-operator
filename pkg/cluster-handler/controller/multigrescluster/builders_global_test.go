@@ -85,6 +85,21 @@ func TestBuildGlobalTopoServer(t *testing.T) {
 		}
 	})
 
+	t.Run("Etcd Enabled with authorization", func(t *testing.T) {
+		spec := &multigresv1alpha1.GlobalTopoServerSpec{
+			Auth: &multigresv1alpha1.TopoServerAuthSpec{Enabled: true},
+			Etcd: &multigresv1alpha1.EtcdSpec{Image: "etcd:latest"},
+		}
+
+		got, err := BuildGlobalTopoServer(cluster, spec, scheme)
+		require.NoError(t, err)
+		require.NotNil(t, got.Spec.Auth)
+		assert.True(t, got.Spec.Auth.Enabled)
+
+		got.Spec.Auth.Enabled = false
+		assert.True(t, spec.Auth.Enabled, "the child must not alias resolved parent configuration")
+	})
+
 	t.Run("Etcd Disabled (External)", func(t *testing.T) {
 		spec := &multigresv1alpha1.GlobalTopoServerSpec{
 			Etcd: nil, // Simulating external mode where Etcd spec is nil

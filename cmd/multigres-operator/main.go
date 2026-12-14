@@ -222,9 +222,9 @@ func main() {
 		&trustDomain,
 		"trust-domain",
 		certs.DefaultTrustDomain,
-		"SPIFFE trust domain used in the URI SANs of the topology client "+
-			"certificates (spiffe://<trust-domain>/...). Issuer gates match on it. "+
-			"Changing it reissues those certificates.",
+		"SPIFFE trust domain used in the URI SANs of the topology client and "+
+			"administrator certificates (spiffe://<trust-domain>/...). Issuer gates "+
+			"match on it. Changing it reissues those certificates.",
 	)
 
 	// Webhook Flag Configuration
@@ -610,6 +610,9 @@ func main() {
 		Recorder:    mgr.GetEventRecorderFor("toposerver-controller"),
 		Gate:        gate,
 		DialContext: laptopDial,
+
+		OperatorNamespace: defaultNS,
+		TrustDomain:       trustDomain,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TopoServer")
 		os.Exit(1)

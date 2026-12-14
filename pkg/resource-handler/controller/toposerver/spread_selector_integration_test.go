@@ -65,7 +65,7 @@ func TestSpreadSelectorChangesReachTheStatefulSet(t *testing.T) {
 				},
 			},
 		}
-		sts, err := toposerver.BuildStatefulSet(ts, scheme)
+		sts, err := toposerver.BuildStatefulSet(ts, scheme, toposerver.ClientListenerOpen)
 		require.NoError(t, err)
 		sts.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
 		changed, err := ownership.Apply(ctx, c, sts)
@@ -78,7 +78,7 @@ func TestSpreadSelectorChangesReachTheStatefulSet(t *testing.T) {
 		require.Equal(t, step.selector, stored, "%s: stored selector", step.name)
 
 		if i == len(steps)-1 {
-			again, err := toposerver.BuildStatefulSet(ts, scheme)
+			again, err := toposerver.BuildStatefulSet(ts, scheme, toposerver.ClientListenerOpen)
 			require.NoError(t, err)
 			again.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
 			changed, err := ownership.Apply(ctx, c, again)

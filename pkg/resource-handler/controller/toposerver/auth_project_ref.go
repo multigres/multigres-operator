@@ -13,8 +13,8 @@ import (
 
 // clusterRefusal is a referencing cluster that an auth-managed server grants
 // nothing, because it has no project reference or a root outside its project
-// prefix. A derived root can sit inside another cluster's prefix. On an active
-// server, a cluster whose own topology configuration cannot be authorized is
+// prefix. A derived root can sit inside another cluster's prefix. Once the
+// listener is restricted or auth is active, a cluster whose own topology configuration cannot be authorized is
 // refused too. Every refusal but a missing project reference has invalidConfig
 // set.
 type clusterRefusal struct {
@@ -47,6 +47,9 @@ func strayCellRefusal(key client.ObjectKey) clusterRefusal {
 
 type refusedClustersError struct {
 	refused []clusterRefusal
+	// activating says the refusals came from an activation, which leaves the
+	// refused clusters without a user.
+	activating bool
 }
 
 func (e *refusedClustersError) Error() string {
@@ -54,13 +57,23 @@ func (e *refusedClustersError) Error() string {
 	for _, refusal := range e.refused {
 		parts = append(parts, refusal.cluster.String()+" "+refusal.reason)
 	}
-	return "refused clusters keep the topology access they already have, and get no new access, " +
-		"until they are fixed or deleted: " + cappedList(parts, "; ")
+	consequence := "keep the topology access they already have, and get no new access,"
+	if e.activating {
+		consequence = "get no topology access"
+	}
+	return "refused clusters " + consequence + " until they are fixed or deleted: " +
+		cappedList(parts, "; ")
 }
 
 func (e *refusedClustersError) invalidConfig() bool {
 	return slices.ContainsFunc(e.refused, func(refusal clusterRefusal) bool {
 		return refusal.invalidConfig
+	})
+}
+
+func refusesCluster(refused []clusterRefusal, key client.ObjectKey) bool {
+	return slices.ContainsFunc(refused, func(refusal clusterRefusal) bool {
+		return !refusal.strayCell && refusal.cluster == key
 	})
 }
 
@@ -75,12 +88,12 @@ func (e *clusterConfigError) Error() string { return e.err.Error() }
 
 func (e *clusterConfigError) Unwrap() error { return e.err }
 
-// configRefusal refuses the cluster for a clusterConfigError on an active
-// server, so one tenant does not stop the others from reconciling. Before
-// activation, and for any other error, it returns err.
-func configRefusal(activated bool, key client.ObjectKey, err error) (clusterRefusal, error) {
+// configRefusal refuses the cluster for a clusterConfigError when tolerate is
+// set, so one tenant does not stop the others from reconciling. Otherwise, and
+// for any other error, it returns err.
+func configRefusal(tolerate bool, key client.ObjectKey, err error) (clusterRefusal, error) {
 	var config *clusterConfigError
-	if !activated || !errors.As(err, &config) {
+	if !tolerate || !errors.As(err, &config) {
 		return clusterRefusal{}, err
 	}
 	return clusterRefusal{
