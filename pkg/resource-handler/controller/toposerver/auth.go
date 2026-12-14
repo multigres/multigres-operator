@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"go.etcd.io/etcd/api/v3/authpb"
@@ -23,6 +25,8 @@ const (
 	// authIdentityTimeout bounds the etcd calls for one identity, so a slow
 	// identity cannot consume the time of those after it.
 	authIdentityTimeout = 10 * time.Second
+	// maxReportedFailures caps the failures named in a condition message.
+	maxReportedFailures = 3
 )
 
 type etcdAuthClient interface {
@@ -79,6 +83,35 @@ type etcdIdentityGrant struct {
 	// Clusters are the clusters that required the identity. Several clusters
 	// share one identity when they share a project reference.
 	Clusters []client.ObjectKey
+}
+
+// identityFailuresError reports identities left unreconciled in an
+// already-activated server.
+type identityFailuresError struct {
+	total  int
+	failed map[string]error
+}
+
+func (e *identityFailuresError) Error() string {
+	names := slices.Sorted(maps.Keys(e.failed))
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, fmt.Sprintf("%s: %v", name, e.failed[name]))
+	}
+	return fmt.Sprintf(
+		"%d of %d etcd identities failed to reconcile: %s",
+		len(names), e.total, cappedList(parts, "; "),
+	)
+}
+
+// cappedList joins the first maxReportedFailures parts and counts the rest.
+func cappedList(parts []string, separator string) string {
+	shown := parts[:min(len(parts), maxReportedFailures)]
+	list := strings.Join(shown, separator)
+	if more := len(parts) - len(shown); more > 0 {
+		list += fmt.Sprintf(" (and %d more)", more)
+	}
+	return list
 }
 
 // authPassOptions tunes one reconcileEtcdAuth pass.
