@@ -71,6 +71,30 @@ type TopoServerSpec struct {
 
 // TopoServerStatus defines the observed state of TopoServer.
 type TopoServerStatus struct {
+	// AuthEnabled records observed authorization activation. It is cleared when
+	// etcd reports authorization disabled, so the listener is fenced again.
+	// +optional
+	AuthEnabled bool `json:"authEnabled,omitempty"`
+	// AuthBootstrapClusterID records the prepared etcd cluster before AuthEnable,
+	// so activation can be confirmed even if the final status write is lost.
+	// +optional
+	AuthBootstrapClusterID string `json:"authBootstrapClusterID,omitempty"`
+
+	// AuthIdentities lists the etcd users the controller manages. The
+	// controller writes it before changing etcd, so it can delete users left
+	// by an interrupted reconcile or a removed cluster.
+	// +optional
+	// +listType=set
+	AuthIdentities []string `json:"authIdentities,omitempty"`
+
+	// AuthIdentityClusters maps entries of authIdentities to the
+	// namespace/name of the MultigresClusters that required them, comma
+	// separated. The controller reads those clusters to confirm the removal of
+	// an identity or of its ranges instead of listing every cluster. It leaves
+	// an identity unchanged while one of its clusters is refused. Identities
+	// recorded before this field existed have no entry.
+	// +optional
+	AuthIdentityClusters map[string]string `json:"authIdentityClusters,omitempty"`
 	// ObservedGeneration is the most recent generation observed.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
