@@ -32,7 +32,7 @@ func TestMaintenanceReservationSurvivesStatusApply(t *testing.T) {
 	if err := c.Create(t.Context(), ts); err != nil {
 		t.Fatal(err)
 	}
-	sts, err := BuildStatefulSet(ts, scheme)
+	sts, err := BuildStatefulSet(ts, scheme, ClientListenerOpen)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -104,6 +105,43 @@ func TestDesiredEtcdGrantsRefuseFallbackRoots(t *testing.T) {
 	}
 }
 
+func TestTopologyAuthStandaloneServerActivatesWithoutTenants(t *testing.T) {
+	r, ts, cluster, auth := authReconcileFixture(t)
+	require.NoError(t, r.Delete(t.Context(), cluster))
+	ready, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.True(t, ts.Status.AuthEnabled)
+	require.True(t, auth.enabled)
+	require.Contains(t, auth.users, "root")
+	require.Contains(t, auth.users, operatorEtcdUsername)
+	require.Contains(t, auth.roles, "root")
+	require.Empty(t, ts.Status.AuthIdentities)
+	requireAuthorizationCondition(t, ts, metav1.ConditionTrue, "Reconciled")
+
+	require.NoError(t, r.Create(t.Context(), authGrantCluster("late", "late")))
+	ready, err = r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Equal(t, []string{"/multigres/late"}, ts.Status.AuthIdentities)
+	require.Equal(t, []string{"/multigres/late"}, auth.users["/multigres/late"])
+	require.Len(t, auth.roles["/multigres/late"], 1)
+}
+
+func TestTopologyAuthOwnedServerStillRequiresAnIdentity(t *testing.T) {
+	r, ts, cluster, auth := authReconcileFixture(t)
+	require.NoError(t, r.Delete(t.Context(), cluster))
+	owner := authGrantCluster("owner", "owner")
+	owner.Namespace = ts.Namespace
+	ts.OwnerReferences = controllerRef("MultigresCluster", owner)
+
+	ready, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.ErrorContains(t, err, "no project identities resolved")
+	require.False(t, ready)
+	require.False(t, ts.Status.AuthEnabled)
+	require.Empty(t, auth.mutations)
+}
+
 func TestReconcileEtcdAuthIsolatesIdentityFailuresOnceActive(t *testing.T) {
 	grants := []etcdIdentityGrant{
 		prefixGrant("bad", nil, "/bad/"),
@@ -144,6 +182,59 @@ func TestReconcileEtcdAuthBoundsEachIdentity(t *testing.T) {
 	require.Less(t, time.Since(start), 5*time.Second)
 	require.ErrorIs(t, result.failed["slow"], context.DeadlineExceeded)
 	require.Len(t, c.roles["fast"], 1, "a slow identity must not starve the ones after it")
+}
+
+func TestTopologyAuthPartialFailureAfterActivationKeepsTracking(t *testing.T) {
+	r, ts, _, auth := authReconcileFixture(t)
+	_, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.NoError(t, err)
+
+	require.NoError(t, r.Create(t.Context(), authGrantCluster("bad", "bad")))
+	require.NoError(t, r.Create(t.Context(), authGrantCluster("good", "good")))
+	auth.failRoles = map[string]bool{"/multigres/bad": true}
+	ready, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.ErrorContains(t, err, "1 of 3 etcd identities failed to reconcile")
+	require.ErrorContains(t, err, "/multigres/bad")
+	require.False(t, ready)
+	require.True(t, ts.Status.AuthEnabled)
+	requireAuthorizationCondition(t, ts, metav1.ConditionFalse, "IdentitiesFailed")
+	require.Len(t, auth.roles["/multigres/good"], 1)
+	require.Equal(
+		t,
+		[]string{"/multigres/bad", "/multigres/good", "/multigres/project"},
+		ts.Status.AuthIdentities,
+		"a failed identity stays tracked",
+	)
+
+	auth.failRoles = nil
+	ready, err = r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Len(t, auth.roles["/multigres/bad"], 1)
+}
+
+func TestTopologyAuthFailedPruneStaysTracked(t *testing.T) {
+	r, ts, _, auth := authReconcileFixture(t)
+	second := authGrantCluster("second", "second")
+	require.NoError(t, r.Create(t.Context(), second))
+	_, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.NoError(t, err)
+	require.NoError(t, r.Delete(t.Context(), second))
+	r.APIReader = authConfirmationReader(t, r, authGrantCluster("project", "cluster"))
+
+	auth.failRoleDelete = true
+	ready, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.ErrorContains(t, err, "etcd identities failed to reconcile")
+	require.False(t, ready)
+	require.Equal(t, []string{"/multigres/project", "/multigres/second"}, ts.Status.AuthIdentities)
+	require.Contains(t, ts.Status.AuthIdentityClusters, "/multigres/second")
+
+	auth.failRoleDelete = false
+	ready, err = r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Equal(t, []string{"/multigres/project"}, ts.Status.AuthIdentities)
+	require.NotContains(t, auth.roles, "/multigres/second")
 }
 
 func TestStandaloneDiscoveryAvoidsFullLists(t *testing.T) {
@@ -214,4 +305,58 @@ func TestClusterTopologyServerKeys(t *testing.T) {
 		clusterTopologyServerKeys(cluster),
 	)
 	require.Nil(t, clusterTopologyServerKeys(&api.Cell{}))
+}
+
+func TestDeletedClusterEnqueuesAuthManagedServersItReferenced(t *testing.T) {
+	managed := func(name string) *api.TopoServer {
+		return &api.TopoServer{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "stores"},
+			Spec: api.TopoServerSpec{
+				Auth: &api.TopoServerAuthSpec{Enabled: true},
+				Etcd: &api.EtcdSpec{},
+				TLS:  &api.TopoTLSConfig{Enabled: ptr.To(true)},
+			},
+		}
+	}
+	plain := &api.TopoServer{
+		ObjectMeta: metav1.ObjectMeta{Name: "plain", Namespace: "stores"},
+		Spec:       api.TopoServerSpec{Etcd: &api.EtcdSpec{}},
+	}
+	cluster := authGrantCluster("p", "c")
+	cluster.Spec.Cells = []api.CellConfig{
+		{Name: "inline", Spec: &api.CellInlineSpec{LocalTopoServer: &api.LocalTopoServerSpec{
+			External: &api.ExternalTopoServerSpec{
+				Endpoints: []api.EndpointUrl{"https://cell-local.stores:2379"},
+			},
+		}}},
+		{Name: "templated", CellTemplate: "external"},
+		{Name: "unreadable", CellTemplate: "missing"},
+		{Name: "plain", Spec: &api.CellInlineSpec{LocalTopoServer: &api.LocalTopoServerSpec{
+			External: &api.ExternalTopoServerSpec{
+				Endpoints: []api.EndpointUrl{"https://plain.stores:2379"},
+			},
+		}}},
+	}
+	r := authGrantReconciler(
+		t,
+		managed("shared"), managed("cell-local"), managed("from-template"), plain,
+		&api.CellTemplate{
+			ObjectMeta: metav1.ObjectMeta{Name: "external", Namespace: cluster.Namespace},
+			Spec: api.CellTemplateSpec{LocalTopoServer: &api.LocalTopoServerSpec{
+				External: &api.ExternalTopoServerSpec{
+					Endpoints: []api.EndpointUrl{"https://from-template.stores:2379"},
+				},
+			}},
+		},
+	)
+
+	requests := r.authManagedTopoServersForCluster(t.Context(), cluster)
+	got := make([]string, 0, len(requests))
+	for _, request := range requests {
+		got = append(got, request.String())
+	}
+	require.ElementsMatch(t, []string{
+		"stores/shared", "stores/cell-local", "stores/from-template",
+	}, got)
+	require.Empty(t, r.authManagedTopoServersForCluster(t.Context(), &api.Cell{}))
 }

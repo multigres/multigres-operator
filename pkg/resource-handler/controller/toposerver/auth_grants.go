@@ -8,9 +8,13 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	api "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/resolver"
@@ -633,6 +637,84 @@ func referencedTopologyServers(namespace string, endpoints []api.EndpointUrl) []
 	return servers
 }
 
+func (r *TopoServerReconciler) authManagedTopoServersForCell(
+	ctx context.Context,
+	object client.Object,
+) []reconcile.Request {
+	cell, ok := object.(*api.Cell)
+	if !ok {
+		return nil
+	}
+	return r.authManagedRequests(ctx, cellTopologyServers(cell), object)
+}
+
+// authManagedTopoServersForCluster enqueues the auth-managed servers a cluster
+// points at, for a cluster that was deleted or whose project reference changed.
+func (r *TopoServerReconciler) authManagedTopoServersForCluster(
+	ctx context.Context,
+	object client.Object,
+) []reconcile.Request {
+	cluster, ok := object.(*api.MultigresCluster)
+	if !ok {
+		return nil
+	}
+	return r.authManagedRequests(ctx, resolvedTopologyServers(ctx, r.Client, cluster), object)
+}
+
+// resolvedTopologyServers returns the servers a cluster's spec points at once
+// its templates are resolved. A template that cannot be read contributes no
+// server, which leaves it to the Cell events and the periodic resync.
+func resolvedTopologyServers(
+	ctx context.Context,
+	reader client.Reader,
+	cluster *api.MultigresCluster,
+) []client.ObjectKey {
+	res := resolver.NewResolver(reader, cluster.Namespace)
+	var endpoints []api.EndpointUrl
+	if global, err := res.ResolveGlobalTopo(ctx, cluster); err == nil &&
+		global.External != nil {
+		endpoints = append(endpoints, global.External.Endpoints...)
+	}
+	for _, config := range cluster.Spec.Cells {
+		config.CellTemplate = cluster.Spec.EffectiveCellTemplate(config.CellTemplate)
+		_, _, local, err := res.ResolveCell(ctx, cluster, &config)
+		if err != nil {
+			continue
+		}
+		if external := externalLocal(local); external != nil {
+			endpoints = append(endpoints, external.Endpoints...)
+		}
+	}
+	return referencedTopologyServers(cluster.Namespace, endpoints)
+}
+
+func (r *TopoServerReconciler) authManagedRequests(
+	ctx context.Context,
+	servers []client.ObjectKey,
+	source client.Object,
+) []reconcile.Request {
+	var requests []reconcile.Request
+	for _, server := range servers {
+		ts := &api.TopoServer{}
+		switch err := r.Get(ctx, server, ts); {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			log.FromContext(ctx).Error(
+				err,
+				"Failed to read referenced TopoServer, enqueueing anyway",
+				"toposerver", server,
+				"source", client.ObjectKeyFromObject(source),
+				"kind", fmt.Sprintf("%T", source),
+			)
+		case !topology.AuthManaged(ts):
+			continue
+		}
+		requests = append(requests, reconcile.Request{NamespacedName: server})
+	}
+	return requests
+}
+
 func indexCellsByCluster(cells []api.Cell) map[client.ObjectKey][]*api.Cell {
 	result := make(map[client.ObjectKey][]*api.Cell)
 	for i := range cells {
@@ -731,6 +813,197 @@ func inlineClusterReferencesTopology(ts *api.TopoServer, cluster *api.MultigresC
 func cellReferencesTopoServer(ts *api.TopoServer, cell *api.Cell) bool {
 	return topology.CellReferencesTopoServer(ts, cell) ||
 		(cell.Spec.TopoServer != nil && cell.Spec.TopoServer.Etcd != nil && topologyOwnedBy(ts, cell))
+}
+
+func (r *TopoServerReconciler) reconcileTopologyAuth(
+	ctx context.Context,
+	ts *api.TopoServer,
+	listener authListener,
+) (ready bool, reconcileErr error) {
+	condition := metav1.Condition{
+		Type:               "AuthorizationReady",
+		Status:             metav1.ConditionFalse,
+		Reason:             "PendingCredentials",
+		Message:            "Waiting for topology serving and administrator credentials",
+		ObservedGeneration: ts.Generation,
+	}
+	defer func() {
+		if reconcileErr != nil {
+			condition.Reason, condition.Message = authFailureReason(
+				reconcileErr,
+			), reconcileErr.Error()
+		}
+		meta.SetStatusCondition(&ts.Status.Conditions, condition)
+	}()
+	if !topology.AuthManaged(ts) {
+		condition.Reason, condition.Message = "ManagementDisabled", "Managed topology authorization has not been requested"
+		return true, nil
+	}
+	if ts.Spec.Etcd == nil || !ts.Spec.TLS.IsEnabled() {
+		return false, fmt.Errorf("topology authorization requires managed etcd with TLS")
+	}
+	blocked := listener.blocked
+	if blocked == nil {
+		blocked = r.authCredentialsReady(ctx, ts)
+	}
+	if errors.Is(blocked, errAuthCredentialsPending) {
+		return false, nil
+	}
+	if blocked != nil {
+		return false, blocked
+	}
+	passCtx, cancel := context.WithTimeout(ctx, authPassTimeout)
+	defer cancel()
+	maintenance, err := r.maintenanceClient(passCtx, ts)
+	if err != nil {
+		return false, err
+	}
+	defer maintenance.Close()
+	auth, ok := maintenance.(etcdAuthClient)
+	if !ok {
+		return false, fmt.Errorf("etcd client does not support authorization")
+	}
+	statusCtx, cancelStatus := context.WithTimeout(passCtx, authIdentityTimeout)
+	status, err := readEtcdAuthStatus(statusCtx, auth)
+	cancelStatus()
+	if err != nil {
+		return false, err
+	}
+	clusterID := etcdAuthClusterID(status)
+	if status.Enabled {
+		prepared := clusterID != "" && ts.Status.AuthBootstrapClusterID == clusterID
+		if !ts.Status.AuthEnabled && !prepared {
+			return false, fmt.Errorf(
+				"etcd authorization is already enabled without a recorded bootstrap",
+			)
+		}
+		if err := r.saveAuthActivation(passCtx, ts, true, ""); err != nil {
+			return false, err
+		}
+	} else {
+		if ts.Status.AuthEnabled {
+			if err := r.saveAuthActivation(passCtx, ts, false, ""); err != nil {
+				return false, err
+			}
+		}
+	}
+	plan, err := r.planTopologyAuth(passCtx, ts, status.Enabled)
+	if err != nil {
+		return false, err
+	}
+	if !status.Enabled {
+		fenced, err := r.authBootstrapReady(passCtx, ts)
+		if err != nil {
+			return false, err
+		}
+		if !fenced {
+			condition.Reason = "BootstrapPending"
+			condition.Message = "Waiting for every etcd member to restrict client TLS to the operator"
+			return false, nil
+		}
+		if clusterID == "" {
+			return false, fmt.Errorf("etcd auth status returned no cluster ID")
+		}
+		if err := checkEtcdAuthVersion(
+			passCtx,
+			ts,
+			maintenance,
+			status.Header.ClusterId,
+		); err != nil {
+			return false, err
+		}
+	}
+	if err := r.reconcileEtcdIdentities(
+		passCtx,
+		ts,
+		plan.desired,
+		plan.frozen,
+		auth,
+		status,
+	); err != nil {
+		return false, errors.Join(err, plan.refusal)
+	}
+	if plan.refusal != nil {
+		return false, plan.refusal
+	}
+	if err := r.saveAuthActivation(passCtx, ts, true, ""); err != nil {
+		return false, err
+	}
+	condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, "Reconciled", "Topology authorization grants are reconciled"
+	if len(plan.desired) == 0 {
+		condition.Message = "Topology authorization is enabled and no cluster references this server yet"
+	}
+	return true, nil
+}
+
+func (r *TopoServerReconciler) authCredentialsReady(ctx context.Context, ts *api.TopoServer) error {
+	for _, key := range []client.ObjectKey{
+		{Namespace: ts.Namespace, Name: api.TopoServerCertSecretName(ts.Name)},
+		topology.AdminSecretKey(r.OperatorNamespace, ts),
+	} {
+		secret := &corev1.Secret{}
+		if err := r.maintenanceReader().Get(ctx, key, secret); err != nil {
+			if apierrors.IsNotFound(err) {
+				return errAuthCredentialsPending
+			}
+			return err
+		}
+		if len(secret.Data[corev1.TLSCertKey]) == 0 ||
+			len(secret.Data[corev1.TLSPrivateKeyKey]) == 0 ||
+			len(secret.Data["ca.crt"]) == 0 {
+			return errAuthCredentialsPending
+		}
+	}
+	return nil
+}
+
+type topologyAuthPlan struct {
+	desired []etcdIdentityGrant
+	frozen  []string
+	refusal error
+}
+
+func (r *TopoServerReconciler) planTopologyAuth(
+	ctx context.Context,
+	ts *api.TopoServer,
+	activated bool,
+) (topologyAuthPlan, error) {
+	discoveryReader := client.Reader(r.Client)
+	if !activated {
+		if r.APIReader == nil {
+			return topologyAuthPlan{}, fmt.Errorf(
+				"cannot activate topology authorization without an uncached API reader",
+			)
+		}
+		discoveryReader = r.APIReader
+	}
+	discoveryTarget := *ts
+	discoveryTarget.Status.AuthEnabled = activated
+	desired, refused, err := desiredEtcdGrants(ctx, discoveryReader, &discoveryTarget)
+	if err != nil {
+		return topologyAuthPlan{}, err
+	}
+	desired, refused, err = r.confirmIdentityRemoval(ctx, ts, desired, refused, activated)
+	if err != nil {
+		return topologyAuthPlan{}, fmt.Errorf("confirming topology identity removal: %w", err)
+	}
+	// A refusal prevents activation. An active server keeps its refused
+	// identities unchanged while the other identities reconcile.
+	var refusal error
+	if len(refused) > 0 {
+		refusal = &refusedClustersError{refused: refused}
+		if !activated {
+			return topologyAuthPlan{}, refusal
+		}
+	}
+	frozen := frozenIdentities(ts, refused)
+	desired = slices.DeleteFunc(desired, func(grant etcdIdentityGrant) bool {
+		return slices.Contains(frozen, grant.Name)
+	})
+	if len(desired) == 0 && !activated && metav1.GetControllerOf(ts) != nil {
+		return topologyAuthPlan{}, fmt.Errorf("no project identities resolved for topology server")
+	}
+	return topologyAuthPlan{desired: desired, frozen: frozen, refusal: refusal}, nil
 }
 
 func authFailureReason(err error) string {

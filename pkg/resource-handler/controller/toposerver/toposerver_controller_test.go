@@ -819,7 +819,7 @@ func TestTopoServerReconciler_StandaloneMocks(t *testing.T) {
 		}
 
 		// Build the exact STS and Pods needed so reconcile reaches healthy phase.
-		sts, err := BuildStatefulSet(toposerver, scheme)
+		sts, err := BuildStatefulSet(toposerver, scheme, ClientListenerOpen)
 		if err != nil {
 			t.Fatalf("failed to build sts: %v", err)
 		}

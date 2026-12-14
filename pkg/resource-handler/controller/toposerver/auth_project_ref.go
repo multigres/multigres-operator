@@ -52,6 +52,12 @@ func (e *refusedClustersError) invalidConfig() bool {
 	})
 }
 
+func refusesCluster(refused []clusterRefusal, key client.ObjectKey) bool {
+	return slices.ContainsFunc(refused, func(refusal clusterRefusal) bool {
+		return refusal.cluster == key
+	})
+}
+
 // clusterConfigError is a referencing cluster's own topology configuration that
 // cannot be authorized, such as custom client credentials or a missing
 // template. It is never a failed API read.

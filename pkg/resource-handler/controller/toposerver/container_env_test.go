@@ -16,7 +16,7 @@ func TestMaintenanceEnvironment(t *testing.T) {
 		AutoCompactionRetention: "20000",
 		QuotaBackendBytes:       ptr.To(int64(512 << 20)),
 	}
-	sts, err := BuildStatefulSet(ts, certScheme())
+	sts, err := BuildStatefulSet(ts, certScheme(), ClientListenerOpen)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestMaintenanceEnvironment(t *testing.T) {
 		{QuotaBackendBytes: ptr.To(int64(9 << 30))},
 	} {
 		ts.Spec.Etcd.Maintenance = config
-		if _, err := BuildStatefulSet(ts, certScheme()); err == nil {
+		if _, err := BuildStatefulSet(ts, certScheme(), ClientListenerOpen); err == nil {
 			t.Errorf("accepted invalid maintenance: %+v", config)
 		}
 	}
