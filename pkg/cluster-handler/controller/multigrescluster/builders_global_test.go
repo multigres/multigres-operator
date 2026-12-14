@@ -16,6 +16,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/testutil"
 )
 
 func TestBuildGlobalTopoServer(t *testing.T) {
@@ -1039,10 +1040,11 @@ func TestBuildMultiadminDeployment_TopoClientTLS(t *testing.T) {
 		if !containerMountsVolume(c, multigresv1alpha1.TopoClientTLSVolumeName) {
 			t.Error("multiadmin does not mount the topo client certificate")
 		}
-		volumes := got.Spec.Template.Spec.Volumes
-		if !podHasVolume(volumes, multigresv1alpha1.TopoClientTLSVolumeName) {
-			t.Error("topo client volume missing from pod spec")
-		}
+		testutil.AssertTopoVolumeSecret(
+			t,
+			got.Spec.Template.Spec.Volumes,
+			"my-cluster-topo-client-tls",
+		)
 	})
 
 	t.Run("renders unchanged when the reference carries no credential", func(t *testing.T) {
