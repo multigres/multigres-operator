@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -71,6 +73,31 @@ type Spec struct {
 	IssuerName string
 }
 
+// ValidateTrustDomain reports whether trustDomain is a valid SPIFFE trust
+// domain name. It must be at most 255 characters of lowercase letters, digits,
+// ".", "-" and "_", so a scheme, path, port or uppercase letter is rejected.
+// An empty label is rejected too, because x509 cannot parse a URI SAN with one.
+func ValidateTrustDomain(trustDomain string) error {
+	if trustDomain == "" {
+		return errors.New("trust domain is empty")
+	}
+	if len(trustDomain) > 255 {
+		return fmt.Errorf("trust domain is %d characters, at most 255 allowed", len(trustDomain))
+	}
+	for _, c := range trustDomain {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '-' && c != '_' {
+			return fmt.Errorf(
+				"trust domain %q has character %q; allowed are a-z, 0-9, '.', '-' and '_'",
+				trustDomain, c,
+			)
+		}
+	}
+	if slices.Contains(strings.Split(trustDomain, "."), "") {
+		return fmt.Errorf("trust domain %q has an empty label", trustDomain)
+	}
+	return nil
+}
+
 // SPIFFEURI returns spiffe://<trustDomain>/<path>, falling back to
 // DefaultTrustDomain when trustDomain is empty.
 func SPIFFEURI(trustDomain, path string) string {
@@ -115,7 +142,7 @@ func BuildShared(namespace string, spec Spec) *unstructured.Unstructured {
 		"duration":   Duration,
 		"literalSubject": fmt.Sprintf(
 			LiteralSubjectTemplate,
-			TruncateCommonName(spec.CommonName),
+			escapeSubjectValue(TruncateCommonName(spec.CommonName)),
 		),
 		"issuerRef": map[string]any{
 			"name":  issuer,
@@ -145,6 +172,26 @@ func TruncateCommonName(cn string) string {
 	sum := sha256.Sum256([]byte(cn))
 	suffix := "-" + hex.EncodeToString(sum[:4])
 	return cn[:MaxCommonNameBytes-len(suffix)] + suffix
+}
+
+// escapeSubjectValue escapes an attribute value for a literal subject, per RFC
+// 4514 section 2.4. Unescaped, a "+" or "," in a common name starts another
+// attribute, so a project ref could name someone else's CN.
+func escapeSubjectValue(value string) string {
+	var b strings.Builder
+	for i := range len(value) {
+		switch c := value[i]; {
+		case c == 0:
+			b.WriteString(`\00`)
+			continue
+		case strings.IndexByte(`"+,;<>\`, c) >= 0,
+			c == '#' && i == 0,
+			c == ' ' && (i == 0 || i == len(value)-1):
+			b.WriteByte('\\')
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
 }
 
 // List lists cert-manager Certificates in a namespace. When the cert-manager
