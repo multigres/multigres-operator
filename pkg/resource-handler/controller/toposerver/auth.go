@@ -1,0 +1,454 @@
+package toposerver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"go.etcd.io/etcd/api/v3/authpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const operatorEtcdUsername = "multigres-operator"
+
+func isEtcdAdministrator(user string) bool {
+	return user == "root" || user == operatorEtcdUsername
+}
+
+const (
+	// authIdentityTimeout bounds the etcd calls for one identity, so a slow
+	// identity cannot consume the time of those after it.
+	authIdentityTimeout = 10 * time.Second
+)
+
+type etcdAuthClient interface {
+	AuthStatus(context.Context) (*clientv3.AuthStatusResponse, error)
+	AuthEnable(context.Context) (*clientv3.AuthEnableResponse, error)
+	UserList(context.Context) (*clientv3.AuthUserListResponse, error)
+	UserGet(context.Context, string) (*clientv3.AuthUserGetResponse, error)
+	UserDelete(context.Context, string) (*clientv3.AuthUserDeleteResponse, error)
+	UserAddWithOptions(
+		context.Context,
+		string,
+		string,
+		*clientv3.UserAddOptions,
+	) (*clientv3.AuthUserAddResponse, error)
+	UserGrantRole(context.Context, string, string) (*clientv3.AuthUserGrantRoleResponse, error)
+	UserRevokeRole(context.Context, string, string) (*clientv3.AuthUserRevokeRoleResponse, error)
+	RoleGet(context.Context, string) (*clientv3.AuthRoleGetResponse, error)
+	RoleDelete(context.Context, string) (*clientv3.AuthRoleDeleteResponse, error)
+	RoleAdd(context.Context, string) (*clientv3.AuthRoleAddResponse, error)
+	RoleGrantPermission(
+		context.Context,
+		string,
+		string,
+		string,
+		clientv3.PermissionType,
+	) (*clientv3.AuthRoleGrantPermissionResponse, error)
+	RoleRevokePermission(
+		context.Context,
+		string,
+		string,
+		string,
+	) (*clientv3.AuthRoleRevokePermissionResponse, error)
+}
+
+type etcdPermission struct {
+	Key      string
+	RangeEnd string
+	Type     authpb.Permission_Type
+}
+
+// etcdPrefixPermission grants read-write access to descendants of prefix, which
+// must end in the "/" delimiter so that /clusters/a/ excludes /clusters/ab.
+func etcdPrefixPermission(prefix string) etcdPermission {
+	return etcdPermission{
+		Key: prefix, RangeEnd: clientv3.GetPrefixRangeEnd(prefix), Type: clientv3.PermReadWrite,
+	}
+}
+
+// etcdIdentityGrant is the complete set of permissions for one project
+// identity. Name is both its etcd user and that user's only role.
+type etcdIdentityGrant struct {
+	Name        string
+	Permissions []etcdPermission
+	// Clusters are the clusters that required the identity. Several clusters
+	// share one identity when they share a project reference.
+	Clusters []client.ObjectKey
+}
+
+// authPassOptions tunes one reconcileEtcdAuth pass.
+type authPassOptions struct {
+	// continueOnError keeps reconciling the remaining identities after one
+	// fails, which is only safe once etcd has auth enabled.
+	continueOnError bool
+	// identityTimeout bounds the etcd calls for each identity, and separately
+	// each bootstrap step (the status read, the user list and each reset
+	// delete). Zero means none.
+	identityTimeout     time.Duration
+	status              *clientv3.AuthStatusResponse
+	beforeEnable        func(context.Context) error
+	confirmRangeRemoval func(context.Context, etcdIdentityGrant) error
+}
+
+type authPassResult struct {
+	// failed holds desired identities that did not reconcile.
+	failed map[string]error
+	// undeleted holds stale identities whose removal failed.
+	undeleted []string
+}
+
+func (o authPassOptions) run(ctx context.Context, f func(context.Context) error) error {
+	if o.identityTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, o.identityTimeout)
+		defer cancel()
+	}
+	return f(ctx)
+}
+
+func reconcileEtcdAuth(
+	ctx context.Context,
+	c etcdAuthClient,
+	desired []etcdIdentityGrant,
+	previous []string,
+	opts authPassOptions,
+) (authPassResult, error) {
+	result := authPassResult{failed: map[string]error{}}
+	status := opts.status
+	if status == nil {
+		if err := opts.run(ctx, func(ctx context.Context) error {
+			var err error
+			status, err = readEtcdAuthStatus(ctx, c)
+			return err
+		}); err != nil {
+			return result, err
+		}
+	}
+	if !status.Enabled {
+		if err := resetEtcdBootstrapUsers(ctx, c, desired, previous, opts); err != nil {
+			return result, err
+		}
+	}
+	if err := opts.run(ctx, func(ctx context.Context) error {
+		if _, err := ensureEtcdRole(ctx, c, "root"); err != nil {
+			return err
+		}
+		for _, username := range []string{"root", operatorEtcdUsername} {
+			if err := ensureEtcdUserRole(ctx, c, username, "root", false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return result, err
+	}
+	tolerate := opts.continueOnError && status.Enabled
+	desiredNames := make(map[string]bool, len(desired))
+	for _, grant := range desired {
+		desiredNames[grant.Name] = true
+	}
+	for _, grant := range desired {
+		if ctx.Err() != nil {
+			return result, context.Cause(ctx)
+		}
+		if err := opts.run(ctx, func(ctx context.Context) error {
+			return reconcileEtcdIdentity(ctx, c, grant, opts.confirmRangeRemoval)
+		}); err != nil {
+			if !tolerate {
+				return result, err
+			}
+			result.failed[grant.Name] = err
+			continue
+		}
+	}
+	for _, identity := range previous {
+		if identity == "" || isEtcdAdministrator(identity) || desiredNames[identity] {
+			continue
+		}
+		if ctx.Err() != nil {
+			return result, context.Cause(ctx)
+		}
+		if err := opts.run(ctx, func(ctx context.Context) error {
+			return deleteEtcdIdentity(ctx, c, identity)
+		}); err != nil {
+			if !tolerate {
+				return result, err
+			}
+			result.undeleted = append(result.undeleted, identity)
+			result.failed[identity] = err
+		}
+	}
+	if !status.Enabled {
+		if err := opts.run(ctx, func(ctx context.Context) error {
+			if opts.beforeEnable != nil {
+				if err := opts.beforeEnable(ctx); err != nil {
+					return err
+				}
+			}
+			if _, err := c.AuthEnable(ctx); err != nil {
+				return fmt.Errorf("enabling etcd auth: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+}
+
+func resetEtcdBootstrapUsers(
+	ctx context.Context,
+	c etcdAuthClient,
+	desired []etcdIdentityGrant,
+	previous []string,
+	opts authPassOptions,
+) error {
+	var users *clientv3.AuthUserListResponse
+	if err := opts.run(ctx, func(ctx context.Context) error {
+		var err error
+		if users, err = c.UserList(ctx); err != nil {
+			return fmt.Errorf("listing etcd users before activation: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	allowed := map[string]bool{"root": true, operatorEtcdUsername: true}
+	for _, grant := range desired {
+		allowed[grant.Name] = true
+	}
+	for _, name := range previous {
+		allowed[name] = true
+	}
+	for _, name := range users.Users {
+		if !allowed[name] {
+			return fmt.Errorf("unexpected etcd user %q before activation", name)
+		}
+	}
+	// The caller's status may be stale. Another operator instance may have
+	// enabled auth since, and deleting users now would remove live identities.
+	if err := opts.run(ctx, func(ctx context.Context) error {
+		status, err := readEtcdAuthStatus(ctx, c)
+		if err != nil {
+			return err
+		}
+		if status.Enabled {
+			return errors.New("etcd auth was enabled after activation began; not resetting users")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// UserGet exposes roles only. Recreate known users to guarantee they are passwordless.
+	for _, name := range users.Users {
+		if err := opts.run(ctx, func(ctx context.Context) error {
+			if _, err := c.UserDelete(ctx, name); err != nil {
+				return fmt.Errorf("resetting etcd user %q before activation: %w", name, err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readEtcdAuthStatus(
+	ctx context.Context,
+	c etcdAuthClient,
+) (*clientv3.AuthStatusResponse, error) {
+	status, err := c.AuthStatus(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading etcd auth status: %w", err)
+	}
+	return status, nil
+}
+
+func deleteEtcdIdentity(ctx context.Context, c etcdAuthClient, identity string) error {
+	if _, err := c.UserDelete(ctx, identity); err != nil &&
+		!errors.Is(err, rpctypes.ErrUserNotFound) {
+		return fmt.Errorf("deleting stale etcd user %q: %w", identity, err)
+	}
+	if _, err := c.RoleDelete(ctx, identity); err != nil &&
+		!errors.Is(err, rpctypes.ErrRoleNotFound) {
+		return fmt.Errorf("deleting stale etcd role %q: %w", identity, err)
+	}
+	return nil
+}
+
+// ensureEtcdRole creates role if it is missing and returns its permissions.
+func ensureEtcdRole(
+	ctx context.Context,
+	c etcdAuthClient,
+	role string,
+) ([]*authpb.Permission, error) {
+	existing, err := c.RoleGet(ctx, role)
+	if err == nil {
+		return existing.Perm, nil
+	}
+	if !errors.Is(err, rpctypes.ErrRoleNotFound) {
+		return nil, fmt.Errorf("reading etcd role %q: %w", role, err)
+	}
+	_, err = c.RoleAdd(ctx, role)
+	if errors.Is(err, rpctypes.ErrRoleAlreadyExist) {
+		if existing, err = c.RoleGet(ctx, role); err != nil {
+			return nil, fmt.Errorf("reading etcd role %q: %w", role, err)
+		}
+		return existing.Perm, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("creating etcd role %q: %w", role, err)
+	}
+	return nil, nil
+}
+
+func ensureEtcdUserRole(
+	ctx context.Context,
+	c etcdAuthClient,
+	user,
+	role string,
+	exclusive bool,
+) error {
+	existing, err := c.UserGet(ctx, user)
+	if errors.Is(err, rpctypes.ErrUserNotFound) {
+		_, err = c.UserAddWithOptions(ctx, user, "", &clientv3.UserAddOptions{NoPassword: true})
+		if err != nil && !errors.Is(err, rpctypes.ErrUserAlreadyExist) {
+			return fmt.Errorf("creating etcd user %q: %w", user, err)
+		}
+		existing, err = c.UserGet(ctx, user)
+	}
+	if err != nil {
+		return fmt.Errorf("reading etcd user %q: %w", user, err)
+	}
+	if !slices.Contains(existing.Roles, role) {
+		if _, err := c.UserGrantRole(ctx, user, role); err != nil {
+			return fmt.Errorf("granting etcd role %q to %q: %w", role, user, err)
+		}
+	}
+	if exclusive {
+		return revokeOtherEtcdRoles(ctx, c, user, role, existing.Roles)
+	}
+	return nil
+}
+
+// revokeOtherEtcdRoles revokes every one of held but role from user.
+func revokeOtherEtcdRoles(
+	ctx context.Context,
+	c etcdAuthClient,
+	user,
+	role string,
+	held []string,
+) error {
+	for _, previous := range held {
+		if previous != role {
+			if _, err := c.UserRevokeRole(ctx, user, previous); err != nil {
+				return fmt.Errorf("revoking etcd role %q from %q: %w", previous, user, err)
+			}
+		}
+	}
+	return nil
+}
+
+// etcdRange identifies a permission by its key range. etcd keeps at most one
+// permission per range in a role.
+type etcdRange struct{ key, rangeEnd string }
+
+// reconcileEtcdIdentity makes grant's user hold only grant's role, and that
+// role hold exactly grant's permissions. New ranges and the user's role come
+// before confirmRangeRemoval, so a removal that cannot be confirmed blocks
+// neither. A user not yet bound to a role with obsolete ranges is bound only
+// once they are revoked, so it never gains them.
+func reconcileEtcdIdentity(
+	ctx context.Context,
+	c etcdAuthClient,
+	grant etcdIdentityGrant,
+	confirmRangeRemoval func(context.Context, etcdIdentityGrant) error,
+) error {
+	if isEtcdAdministrator(grant.Name) {
+		return fmt.Errorf("refusing to manage etcd administrator %q as an identity", grant.Name)
+	}
+	existing, err := ensureEtcdRole(ctx, c, grant.Name)
+	if err != nil {
+		return err
+	}
+	obsolete, err := grantEtcdPermissions(ctx, c, grant, existing)
+	if err != nil {
+		return err
+	}
+	if len(obsolete) == 0 {
+		return ensureEtcdUserRole(ctx, c, grant.Name, grant.Name, true)
+	}
+	user, err := c.UserGet(ctx, grant.Name)
+	if err != nil && !errors.Is(err, rpctypes.ErrUserNotFound) {
+		return fmt.Errorf("reading etcd user %q: %w", grant.Name, err)
+	}
+	bound := false
+	if err == nil {
+		bound = slices.Contains(user.Roles, grant.Name)
+		if err := revokeOtherEtcdRoles(ctx, c, grant.Name, grant.Name, user.Roles); err != nil {
+			return err
+		}
+	}
+	if confirmRangeRemoval != nil {
+		if err := confirmRangeRemoval(ctx, grant); err != nil {
+			return err
+		}
+	}
+	for _, permission := range obsolete {
+		if _, err := c.RoleRevokePermission(
+			ctx,
+			grant.Name,
+			string(permission.Key),
+			string(permission.RangeEnd),
+		); err != nil {
+			return fmt.Errorf("revoking etcd role %q permission: %w", grant.Name, err)
+		}
+	}
+	if bound {
+		return nil
+	}
+	return ensureEtcdUserRole(ctx, c, grant.Name, grant.Name, true)
+}
+
+// grantEtcdPermissions gives role grant.Name every permission in grant that it
+// lacks, given the permissions it holds now, and returns those it should not
+// hold.
+func grantEtcdPermissions(
+	ctx context.Context,
+	c etcdAuthClient,
+	grant etcdIdentityGrant,
+	existing []*authpb.Permission,
+) (obsolete []*authpb.Permission, err error) {
+	wanted := make(map[etcdRange]bool, len(grant.Permissions))
+	for _, p := range grant.Permissions {
+		wanted[etcdRange{p.Key, p.RangeEnd}] = true
+	}
+	held := make(map[etcdRange]authpb.Permission_Type, len(existing))
+	for _, p := range existing {
+		r := etcdRange{string(p.Key), string(p.RangeEnd)}
+		held[r] = p.PermType
+		if !wanted[r] {
+			obsolete = append(obsolete, p)
+		}
+	}
+	for _, permission := range grant.Permissions {
+		heldType, found := held[etcdRange{permission.Key, permission.RangeEnd}]
+		if !found || heldType != permission.Type {
+			if _, err := c.RoleGrantPermission(
+				ctx,
+				grant.Name,
+				permission.Key,
+				permission.RangeEnd,
+				clientv3.PermissionType(permission.Type),
+			); err != nil {
+				return nil, fmt.Errorf("granting etcd role %q permission: %w", grant.Name, err)
+			}
+		}
+	}
+	return obsolete, nil
+}
