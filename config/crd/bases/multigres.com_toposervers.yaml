@@ -1434,6 +1434,36 @@ spec:
           status:
             description: TopoServerStatus defines the observed state of TopoServer.
             properties:
+              authBootstrapClusterID:
+                description: |-
+                  AuthBootstrapClusterID records the prepared etcd cluster before AuthEnable,
+                  so activation can be confirmed even if the final status write is lost.
+                type: string
+              authEnabled:
+                description: |-
+                  AuthEnabled records observed authorization activation. It is cleared when
+                  etcd reports authorization disabled, so the listener is fenced again.
+                type: boolean
+              authIdentities:
+                description: |-
+                  AuthIdentities lists the etcd users the controller manages. The
+                  controller writes it before changing etcd, so it can delete users left
+                  by an interrupted reconcile or a removed cluster.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              authIdentityClusters:
+                additionalProperties:
+                  type: string
+                description: |-
+                  AuthIdentityClusters maps entries of authIdentities to the
+                  namespace/name of the MultigresClusters that required them, comma
+                  separated. The controller reads those clusters to confirm the removal of
+                  an identity or of its ranges instead of listing every cluster. It leaves
+                  an identity unchanged while one of its clusters is refused. Identities
+                  recorded before this field existed have no entry.
+                type: object
               clientService:
                 description: ClientService is the name of the service for clients.
                 type: string
