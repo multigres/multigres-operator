@@ -13,6 +13,7 @@ import (
 	"go.etcd.io/etcd/api/v3/authpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
@@ -149,6 +150,9 @@ func (r *TopoServerReconciler) reconcileEtcdIdentities(
 		identityTimeout: authIdentityTimeout,
 		status:          status,
 		untrustedRoles:  plan.untrusted,
+		verified:        r.authVerified,
+		server:          client.ObjectKeyFromObject(ts),
+		uid:             ts.UID,
 		beforeEnable: func(ctx context.Context) error {
 			return r.saveAuthActivation(ctx, ts, false, etcdAuthClusterID(status))
 		},
@@ -287,7 +291,12 @@ type authPassOptions struct {
 	status          *clientv3.AuthStatusResponse
 	// untrustedRoles are deleted before activation, so that no range they hold
 	// reaches an identity.
-	untrustedRoles      []string
+	untrustedRoles []string
+	// verified lets the pass skip identities it already reconciled with the
+	// same grant. Nil disables skipping.
+	verified            *authVerifyCache
+	server              types.NamespacedName
+	uid                 types.UID
 	beforeEnable        func(context.Context) error
 	confirmRangeRemoval func(context.Context, etcdIdentityGrant) error
 }
@@ -306,6 +315,36 @@ func (o authPassOptions) run(ctx context.Context, f func(context.Context) error)
 		defer cancel()
 	}
 	return f(ctx)
+}
+
+// recordVerified caches what a pass verified, unless the auth revision moved
+// since start. Entries are kept under the starting revision, and a restore to it
+// would bring back the state from before the pass's own writes.
+func (o authPassOptions) recordVerified(
+	ctx context.Context,
+	c etcdAuthClient,
+	start *clientv3.AuthStatusResponse,
+	verified map[string]grantFingerprint,
+) {
+	if o.verified == nil || len(verified) == 0 {
+		return
+	}
+	// A failed read only costs the next pass a full verification.
+	if err := o.run(ctx, func(ctx context.Context) error {
+		end, err := readEtcdAuthStatus(ctx, c)
+		if err != nil {
+			return err
+		}
+		if end.AuthRevision != start.AuthRevision {
+			return errors.New("etcd auth revision changed")
+		}
+		return nil
+	}); err != nil {
+		return
+	}
+	for identity, fingerprint := range verified {
+		o.verified.record(o.uid, identity, fingerprint)
+	}
 }
 
 func reconcileEtcdAuth(
@@ -349,19 +388,33 @@ func reconcileEtcdAuth(
 	for _, grant := range desired {
 		desiredNames[grant.Name] = true
 	}
+	var clusterID uint64
+	if status.Header != nil {
+		clusterID = status.Header.ClusterId
+	}
+	opts.verified.sync(
+		opts.server, opts.uid, clusterID, status.AuthRevision, status.Enabled, desiredNames,
+	)
+	verified := map[string]grantFingerprint{}
 	for _, grant := range desired {
 		if ctx.Err() != nil {
 			return result, context.Cause(ctx)
 		}
+		fingerprint := grant.fingerprint()
+		if opts.verified.applied(opts.uid, grant.Name, fingerprint) {
+			continue
+		}
 		if err := opts.run(ctx, func(ctx context.Context) error {
 			return reconcileEtcdIdentity(ctx, c, grant, opts.confirmRangeRemoval)
 		}); err != nil {
+			opts.verified.forget(opts.uid, grant.Name)
 			if !tolerate {
 				return result, err
 			}
 			result.failed[grant.Name] = err
 			continue
 		}
+		verified[grant.Name] = fingerprint
 	}
 	for _, identity := range previous {
 		if identity == "" || isEtcdAdministrator(identity) || desiredNames[identity] {
@@ -380,6 +433,7 @@ func reconcileEtcdAuth(
 			result.failed[identity] = err
 		}
 	}
+	opts.recordVerified(ctx, c, status, verified)
 	if !status.Enabled {
 		if err := opts.run(ctx, func(ctx context.Context) error {
 			if opts.beforeEnable != nil {

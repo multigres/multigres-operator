@@ -57,6 +57,69 @@ func TestTopologyAuthActivatesOnceRefusedClusterGainsProjectRef(t *testing.T) {
 	requireAuthorizationCondition(t, ts, metav1.ConditionTrue, "Reconciled")
 }
 
+func TestTopologyAuthAfterActivationDoesNotGrantClusterWithoutProjectRef(t *testing.T) {
+	r, ts, _, auth := authReconcileFixture(t)
+	auth.clusterID = 7
+	r.authVerified = &authVerifyCache{}
+	ready, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.NoError(t, err)
+	require.True(t, ready)
+
+	noref := fallbackRootCluster("tenants", "noref")
+	require.NoError(t, r.Create(t.Context(), noref))
+	require.NoError(t, r.Create(t.Context(), authGrantCluster("bystander", "bystander")))
+	auth.mutations = nil
+
+	ready, err = r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.ErrorContains(t, err, "tenants/noref")
+	require.False(t, ready)
+	require.True(t, ts.Status.AuthEnabled)
+	requireAuthorizationCondition(t, ts, metav1.ConditionFalse, "ProjectRefRequired")
+	requireAuthorizationMessage(t, ts, "tenants/noref", metadata.AnnotationProjectRef)
+
+	require.Equal(t, []string{"/multigres/bystander"}, auth.users["/multigres/bystander"])
+	require.Equal(
+		t,
+		[]string{"/multigres/bystander", "/multigres/project"},
+		ts.Status.AuthIdentities,
+	)
+	require.Equal(t,
+		map[string]string{
+			"/multigres/bystander": "projects/bystander",
+			"/multigres/project":   "projects/cluster",
+		},
+		ts.Status.AuthIdentityClusters,
+	)
+	for name := range auth.users {
+		require.NotContains(t, name, "tenants", "refused cluster must have no etcd user")
+	}
+	for name := range auth.roles {
+		require.NotContains(t, name, "tenants", "refused cluster must have no etcd role")
+	}
+	_, err = r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.ErrorContains(t, err, "tenants/noref")
+	require.ElementsMatch(
+		t,
+		[]string{"/multigres/bystander", "/multigres/project"},
+		cachedIdentities(r, ts),
+		"only granted identities are cached",
+	)
+
+	require.NoError(t, r.Get(t.Context(), client.ObjectKeyFromObject(noref), noref))
+	noref.Annotations = map[string]string{metadata.AnnotationProjectRef: "tenant"}
+	require.NoError(t, r.Update(t.Context(), noref))
+	ready, err = r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Contains(t, auth.users, "/multigres/tenant")
+	require.Equal(
+		t,
+		[]string{"/multigres/bystander", "/multigres/project", "/multigres/tenant"},
+		ts.Status.AuthIdentities,
+	)
+	requireAuthorizationCondition(t, ts, metav1.ConditionTrue, "Reconciled")
+}
+
 func TestTopologyAuthKeepsAccessOfClusterThatLosesItsProjectRef(t *testing.T) {
 	r, ts, cluster, auth := authReconcileFixture(t)
 	ready, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
@@ -166,4 +229,12 @@ func TestTopologyWithoutAuthKeepsFallbackRoots(t *testing.T) {
 	require.True(t, ready)
 	require.Empty(t, auth.mutations)
 	requireAuthorizationCondition(t, ts, metav1.ConditionFalse, "ManagementDisabled")
+}
+
+func cachedIdentities(r *TopoServerReconciler, ts *api.TopoServer) []string {
+	var names []string
+	for name := range r.authVerified.servers[ts.UID].identities {
+		names = append(names, name)
+	}
+	return names
 }
