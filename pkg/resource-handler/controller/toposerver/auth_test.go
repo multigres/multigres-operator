@@ -26,7 +26,9 @@ type fakeEtcdAuth struct {
 	failRoles      map[string]bool
 	blockRoles     map[string]bool
 	// clusterID is the etcd cluster ID reported in response headers.
-	clusterID          uint64
+	clusterID uint64
+	// revision is the auth revision, which every change raises.
+	revision           uint64
 	roleGets, userGets int
 	// userDeleteDelay makes each UserDelete wait, or fail when its context ends first.
 	userDeleteDelay time.Duration
@@ -46,7 +48,7 @@ func (f *fakeEtcdAuth) UserDelete(
 	if _, ok := f.users[name]; !ok {
 		return nil, rpctypes.ErrUserNotFound
 	}
-	f.mutations = append(f.mutations, "delete-user:"+name)
+	f.mutate("delete-user:" + name)
 	delete(f.users, name)
 	return &clientv3.AuthUserDeleteResponse{}, nil
 }
@@ -61,7 +63,7 @@ func (f *fakeEtcdAuth) RoleDelete(
 	if _, ok := f.roles[name]; !ok {
 		return nil, rpctypes.ErrRoleNotFound
 	}
-	f.mutations = append(f.mutations, "delete-role:"+name)
+	f.mutate("delete-role:" + name)
 	delete(f.roles, name)
 	return &clientv3.AuthRoleDeleteResponse{}, nil
 }
@@ -78,7 +80,14 @@ func (f *fakeEtcdAuth) AuthStatus(context.Context) (*clientv3.AuthStatusResponse
 	return &clientv3.AuthStatusResponse{
 		Enabled: f.enabled,
 		Header:  &etcdserverpb.ResponseHeader{ClusterId: f.clusterID},
+
+		AuthRevision: f.revision,
 	}, nil
+}
+
+func (f *fakeEtcdAuth) mutate(change string) {
+	f.mutations = append(f.mutations, change)
+	f.revision++
 }
 
 func (f *fakeEtcdAuth) AuthEnable(context.Context) (*clientv3.AuthEnableResponse, error) {
@@ -86,7 +95,7 @@ func (f *fakeEtcdAuth) AuthEnable(context.Context) (*clientv3.AuthEnableResponse
 		!slices.Contains(f.users[operatorEtcdUsername], "root") {
 		return nil, errors.New("missing administration identity")
 	}
-	f.mutations = append(f.mutations, "enable")
+	f.mutate("enable")
 	f.enabled = true
 	return &clientv3.AuthEnableResponse{}, nil
 }
@@ -112,7 +121,7 @@ func (f *fakeEtcdAuth) UserAddWithOptions(
 	if password != "" || !options.NoPassword {
 		return nil, errors.New("expected certificate-only user")
 	}
-	f.mutations = append(f.mutations, "user:"+user)
+	f.mutate("user:" + user)
 	f.users[user] = nil
 	return &clientv3.AuthUserAddResponse{}, nil
 }
@@ -122,7 +131,7 @@ func (f *fakeEtcdAuth) UserGrantRole(
 	user,
 	role string,
 ) (*clientv3.AuthUserGrantRoleResponse, error) {
-	f.mutations = append(f.mutations, "user-role:"+user+":"+role)
+	f.mutate("user-role:" + user + ":" + role)
 	f.users[user] = append(f.users[user], role)
 	return &clientv3.AuthUserGrantRoleResponse{}, nil
 }
@@ -132,7 +141,7 @@ func (f *fakeEtcdAuth) UserRevokeRole(
 	user,
 	role string,
 ) (*clientv3.AuthUserRevokeRoleResponse, error) {
-	f.mutations = append(f.mutations, "revoke-role:"+user+":"+role)
+	f.mutate("revoke-role:" + user + ":" + role)
 	f.users[user] = slices.DeleteFunc(f.users[user], func(s string) bool { return s == role })
 	return &clientv3.AuthUserRevokeRoleResponse{}, nil
 }
@@ -157,7 +166,7 @@ func (f *fakeEtcdAuth) RoleAdd(
 	_ context.Context,
 	role string,
 ) (*clientv3.AuthRoleAddResponse, error) {
-	f.mutations = append(f.mutations, "role:"+role)
+	f.mutate("role:" + role)
 	f.roles[role] = nil
 	return &clientv3.AuthRoleAddResponse{}, nil
 }
@@ -172,7 +181,7 @@ func (f *fakeEtcdAuth) RoleGrantPermission(
 	if f.failGrant || f.failRoles[role] {
 		return nil, errors.New("grant failed")
 	}
-	f.mutations = append(f.mutations, "permission:"+role+":"+key)
+	f.mutate("permission:" + role + ":" + key)
 	f.roles[role] = slices.DeleteFunc(f.roles[role], func(p *authpb.Permission) bool {
 		return string(p.Key) == key && string(p.RangeEnd) == end
 	})
@@ -188,7 +197,7 @@ func (f *fakeEtcdAuth) RoleRevokePermission(
 	key,
 	end string,
 ) (*clientv3.AuthRoleRevokePermissionResponse, error) {
-	f.mutations = append(f.mutations, "revoke-permission:"+role+":"+key)
+	f.mutate("revoke-permission:" + role + ":" + key)
 	f.roles[role] = slices.DeleteFunc(f.roles[role], func(p *authpb.Permission) bool {
 		return string(p.Key) == key && string(p.RangeEnd) == end
 	})

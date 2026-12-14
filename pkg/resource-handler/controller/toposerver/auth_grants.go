@@ -853,6 +853,7 @@ func (r *TopoServerReconciler) reconcileTopologyAuth(
 		meta.SetStatusCondition(&ts.Status.Conditions, condition)
 	}()
 	if !topology.AuthManaged(ts) {
+		r.authVerified.evict(client.ObjectKeyFromObject(ts))
 		condition.Reason, condition.Message = "ManagementDisabled", "Managed topology authorization has not been requested"
 		return true, nil
 	}
@@ -903,6 +904,7 @@ func (r *TopoServerReconciler) reconcileTopologyAuth(
 				return false, err
 			}
 		}
+		r.authVerified.evict(client.ObjectKeyFromObject(ts))
 	}
 	restricted := listener.mode == ClientListenerOperatorOnly
 	plan, err := r.planTopologyAuth(passCtx, ts, status.Enabled, status.Enabled || restricted)
