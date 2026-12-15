@@ -650,6 +650,101 @@ func TestCEL_Multiadmin(t *testing.T) {
 	}
 }
 
+func TestCEL_VolumeAttributesClass(t *testing.T) {
+	t.Parallel()
+
+	const rejection = "volumeAttributesClass is only supported on pool storage"
+	storageWithClass := multigresv1alpha1.StorageSpec{
+		Size:                  "10Gi",
+		VolumeAttributesClass: "io-tier-a",
+	}
+	newShard := func(name string) *multigresv1alpha1.Shard {
+		return &multigresv1alpha1.Shard{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+			Spec: multigresv1alpha1.ShardSpec{
+				DatabaseName:   "postgres",
+				TableGroupName: "default",
+				ShardName:      "0",
+				Images: multigresv1alpha1.ShardImages{
+					Postgres:    "postgres:15",
+					Multiorch:   "multiorch:latest",
+					Multipooler: "multipooler:latest",
+				},
+				GlobalTopoServer: multigresv1alpha1.GlobalTopoServerRef{
+					Address:        "etcd:2379",
+					RootPath:       "/multigres",
+					Implementation: "etcd",
+				},
+				Multiorch: multigresv1alpha1.MultiorchSpec{
+					StatelessSpec: multigresv1alpha1.StatelessSpec{Replicas: ptr.To(int32(1))},
+				},
+				Pools: map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec{
+					"read-write": {
+						Type:            "readWrite",
+						Cells:           []multigresv1alpha1.CellName{"cell-1"},
+						ReplicasPerCell: ptr.To(int32(1)),
+					},
+				},
+			},
+		}
+	}
+
+	t.Run("accepted on pool storage", func(t *testing.T) {
+		shard := newShard("cel-vac-pool")
+		pool := shard.Spec.Pools["read-write"]
+		pool.Storage = storageWithClass
+		shard.Spec.Pools["read-write"] = pool
+		setTestShardPostgresPasswordSecretRef(shard)
+
+		if err := getPrivilegedClient(t).Create(ctx, shard); err != nil {
+			t.Errorf("expected pool storage volumeAttributesClass to be accepted, got: %v", err)
+		}
+	})
+
+	t.Run("rejected on filesystem backup storage", func(t *testing.T) {
+		shard := newShard("cel-vac-backup")
+		shard.Spec.Backup = &multigresv1alpha1.BackupConfig{
+			Type: multigresv1alpha1.BackupTypeFilesystem,
+			Filesystem: &multigresv1alpha1.FilesystemBackupConfig{
+				Storage: storageWithClass,
+			},
+		}
+		setTestShardPostgresPasswordSecretRef(shard)
+
+		err := getPrivilegedClient(t).Create(ctx, shard)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(err.Error(), rejection) {
+			t.Errorf("expected error to contain %q, got %q", rejection, err.Error())
+		}
+	})
+
+	t.Run("rejected on etcd storage", func(t *testing.T) {
+		cluster := &multigresv1alpha1.MultigresCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "cel-vac-etcd", Namespace: testNamespace},
+			Spec: multigresv1alpha1.MultigresClusterSpec{
+				GlobalTopoServer: &multigresv1alpha1.GlobalTopoServerSpec{
+					Etcd: &multigresv1alpha1.EtcdSpec{
+						Replicas: ptr.To(int32(1)),
+						Storage:  storageWithClass,
+					},
+				},
+				Cells: []multigresv1alpha1.CellConfig{},
+			},
+		}
+		setTestPostgresPasswordSecretRef(cluster)
+
+		err := k8sClient.Create(ctx, cluster)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(err.Error(), rejection) {
+			t.Errorf("expected error to contain %q, got %q", rejection, err.Error())
+		}
+	})
+}
+
 func TestCEL_ShardImmutability(t *testing.T) {
 	t.Parallel()
 

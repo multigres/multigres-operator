@@ -106,6 +106,17 @@ type StorageSpec struct {
 	// More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#access-modes
 	// +optional
 	AccessModes []corev1.PersistentVolumeAccessMode `json:"accessModes,omitempty"`
+
+	// VolumeAttributesClass is the VolumeAttributesClass name set on the PVC.
+	// Unlike Class, it can change on an existing PVC: the CSI driver modifies
+	// the volume in place. Only pool data volumes support it.
+	// Requires Kubernetes 1.34+ (GA). On older clusters the API server ignores
+	// it and the operator logs that once per PVC.
+	// More info: https://kubernetes.io/docs/concepts/storage/volume-attributes-classes/
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	VolumeAttributesClass string `json:"volumeAttributesClass,omitempty"`
 }
 
 // PVCRetentionPolicyType defines when to delete PVCs.
@@ -362,6 +373,7 @@ type FilesystemBackupConfig struct {
 
 	// Storage defines the PVC configuration for the backup volume.
 	// This volume is shared by all pools in the shard.
+	// +kubebuilder:validation:XValidation:rule="!has(self.volumeAttributesClass)",message="volumeAttributesClass is only supported on pool storage"
 	// +optional
 	Storage StorageSpec `json:"storage,omitempty,omitzero"`
 }

@@ -136,6 +136,7 @@ type EtcdSpec struct {
 	Replicas *int32 `json:"replicas,omitempty"`
 
 	// Storage configuration for Etcd data.
+	// +kubebuilder:validation:XValidation:rule="!has(self.volumeAttributesClass)",message="volumeAttributesClass is only supported on pool storage"
 	// +optional
 	Storage StorageSpec `json:"storage,omitempty"`
 
