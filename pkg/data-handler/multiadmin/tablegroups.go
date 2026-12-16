@@ -26,6 +26,11 @@ type TableGroup struct {
 	// StateCreating. A state this package does not name, including none,
 	// is neither provisioned nor removed.
 	State string
+	// Foreign is set for a foreign tablegroup, whose one shard is served by an
+	// external PostgreSQL. The catalog says so by listing the tablegroup's
+	// connection; its name is the pooler's business, which reads it from the
+	// catalog itself.
+	Foreign bool
 }
 
 // The TableGroupState values a provisioner acts on.
@@ -55,6 +60,10 @@ type wireTableGroup struct {
 	Name         string      `json:"name"`
 	Shards       []string    `json:"shards"`
 	State        string      `json:"state"`
+	// Connection names the connection of a foreign tablegroup. It is omitted
+	// by protojson when empty, and absent from a multiadmin that predates
+	// foreign tablegroups: both read as managed.
+	Connection string `json:"connection"`
 }
 
 type wireResponse struct {
@@ -108,7 +117,13 @@ func ListDesiredTableGroups(
 				err,
 			)
 		}
-		out = append(out, TableGroup{ID: id, Name: w.Name, Shards: w.Shards, State: w.State})
+		out = append(out, TableGroup{
+			ID:      id,
+			Name:    w.Name,
+			Shards:  w.Shards,
+			State:   w.State,
+			Foreign: w.Connection != "",
+		})
 	}
 	return out, nil
 }
