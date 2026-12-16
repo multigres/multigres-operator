@@ -46,6 +46,16 @@ After the current lane has published the image, one job for each item copies `gh
 
 The ECR repository must be immutable. If the tag already exists with the same digest, the job does nothing. If it exists with another digest, the job fails and does not overwrite it. A failed job can be re-run.
 
+#### Branch images in Amazon ECR (optional)
+
+A repository can also build the image of each push to a branch other than `main`, and push it to Amazon ECR, for example so that a private mirror has a test image of each branch. This is off unless the repository variable `BRANCH_IMAGE_TARGETS` is set (`.github/workflows/branch-images.yaml`). The variable has the format of `IMAGE_MIRROR_TARGETS`.
+
+A build job without credentials builds the multi-platform image as an OCI archive. Then one job for each item pushes it to `<image>:<full commit SHA>` with `crane`, and checks that the pushed image has the digest of the build. That job needs no checkout and no secret. It can request an OIDC token, and nothing else. These images are not signed, scanned or attested.
+
+Any branch can run this workflow, also a branch with changed workflows. So list only roles that may receive images from any branch, for example a development repository. Limit production roles to `main` in their trust policy, and do not list them here.
+
+The ECR repository must be immutable. The tag is the commit SHA, so an existing tag is an earlier build of the same commit. The job keeps it: it does nothing if the digest is the same, and it logs a warning if the digest is different.
+
 ### Stable lane (manual)
 
 Semver tag pushes (`vX.Y.Z`) trigger the stable lane, which:
