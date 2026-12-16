@@ -17,6 +17,10 @@ All notable changes to the Multigres Operator are documented in this file.
 
 ### Breaking
 
+- **Only the default tablegroup can be declared in the spec.** A CRD validation rule on `spec.databases[].tablegroups` now accepts only the `default` entry. A spec-declared tablegroup other than `default` never served traffic: the gateway routes every statement to the default tablegroup, and tables can only be placed in tablegroups the sharding catalog holds. Create other tablegroups with `CREATE TABLEGROUP` on a cluster annotated `multigres.com/dynamic-tablegroups: "true"`. What happens to an existing cluster that declares another tablegroup:
+  - On Kubernetes with CRD validation ratcheting (1.30 and later), the cluster is still accepted while that database's `tablegroups` list is unchanged. Any edit to the list, including to the `default` entry's shards or pools, is rejected until the other entries are removed. On older Kubernetes, every update to the cluster is rejected until then.
+  - The operator keeps running such a tablegroup as before. A multipooler image with multigres commit `4e217db5` or later refuses to start its poolers, since a pooler of a non-default tablegroup needs the tablegroup's catalog id (`--tablegroup-id`), which a spec-declared tablegroup does not have.
+  - Remove the entry before moving to such an image. The operator then drains and deletes that TableGroup, its Shards and pods, and its PVCs according to `pvcDeletionPolicy`.
 - **Rollback with dynamic tablegroups is destructive.** A `MultigresCluster` annotated `multigres.com/dynamic-tablegroups: "true"` provisions TableGroups from the Multigres sharding catalog. An operator release before this one computes the wanted TableGroups from the spec alone and drains and deletes every dynamic one, with its Shards and PVCs per their deletion policy, while the catalog still lists them; re-upgrading provisions them again from empty. Remove the annotation and empty the catalog before rolling back an opted-in cluster.
 
 ---

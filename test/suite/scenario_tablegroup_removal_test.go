@@ -20,21 +20,6 @@ import (
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 )
 
-// setTableGroups rewrites the database's TableGroup list to exactly the
-// default TableGroup plus names, in one update.
-func (c *C) setTableGroups(cluster *MultigresCluster, names ...string) {
-	c.Helper()
-	c.updateCluster(cluster, func(got *MultigresCluster) {
-		db := &got.Spec.Databases[0]
-		db.TableGroups = slices.DeleteFunc(db.TableGroups, func(tg TableGroupConfig) bool {
-			return !tg.Default
-		})
-		for _, n := range names {
-			db.TableGroups = append(db.TableGroups, tableGroupConfig(n))
-		}
-	})
-}
-
 // tgLabels selects one logical TableGroup of cluster, and its children.
 func tgLabels(cluster *MultigresCluster, tg string) client.MatchingLabels {
 	return client.MatchingLabels{
@@ -245,50 +230,24 @@ func (c *C) waitForDrainHeld(cluster *MultigresCluster, tg string) {
 	)
 }
 
-// waitForReAddObserved waits until the cluster has reconciled its current
-// spec, which names logical TableGroup tg again, while tg's old object (old)
-// is still held mid-drain. Releasing the hold any sooner lets the drain
-// finish before the re-add is seen, which turns the test into a plain return
-// trip. While the old object drains, the cluster must not report Healthy:
-// the TableGroup its spec names is not serving.
-func (c *C) waitForReAddObserved(cluster *MultigresCluster, tg string, old types.UID) {
-	c.Helper()
-	got := &MultigresCluster{}
-	c.NoError(c.Get(client.ObjectKeyFromObject(cluster), got), "get cluster")
-	gen := got.Generation
-	c.Eventually(30*time.Second, "cluster to observe the re-add", func() error {
-		if err := c.Get(client.ObjectKeyFromObject(cluster), got); err != nil {
-			return err
-		}
-		if got.Status.ObservedGeneration < gen {
-			return fmt.Errorf("observedGeneration %d, want %d", got.Status.ObservedGeneration, gen)
-		}
-		return nil
-	})
-	still, err := c.oneTableGroup(cluster, tg)
-	c.NoError(err, "find the held TableGroup")
-	c.True(still.UID == old, "TableGroup %s was replaced while its drain was held", still.Name)
-	c.True(got.Status.Phase != multigresv1alpha1.PhaseHealthy,
-		"cluster reports Healthy while the TableGroup %s it names is draining", tg)
-}
-
-// TestTableGroupRemovalAloneStartsHandshake removes a TableGroup from a
+// TestTableGroupRemovalAloneStartsHandshake drops a catalog tablegroup of a
 // settled cluster and nothing else. multigrescluster's only write to the
-// removed TableGroup is the PendingDeletion annotation, which changes neither
+// dropped TableGroup is the PendingDeletion annotation, which changes neither
 // its generation nor anything else the TableGroup controller's For predicate
 // watched, and on a settled cluster no Shard event comes along to enqueue it
 // instead. The annotation alone must start the TableGroup's reconcile, and so
 // the whole drain, through to deletion.
 func TestTableGroupRemovalAloneStartsHandshake(t *testing.T) {
 	c := newCase(t)
-	cluster := c.newMultiTableGroupCluster("tg-annotation", removableTG)
+	cluster := c.newDynamicTableGroupCluster("tg-annotation", removableTG)
 
-	c.setTableGroups(cluster)
+	c.catalogDrop(cluster, removableTG)
 	c.waitForTableGroupGone(cluster, removableTG, 60*time.Second)
+	c.catalogCompleteDrop(cluster, removableTG)
 	c.WaitForClusterHealthy(cluster)
 }
 
-// TestTableGroupDrainDoesNotTrustALaggingCache removes a TableGroup while the
+// TestTableGroupDrainDoesNotTrustALaggingCache drops a tablegroup while the
 // TableGroup controller's cache shows none of its Shards and the Shard
 // controller's cache shows none of that Shard's pods. Both exist and are
 // serving; only the caches have not caught up. Each level of the drain must
@@ -304,89 +263,70 @@ func TestTableGroupRemovalAloneStartsHandshake(t *testing.T) {
 // TableGroup must still exist.
 func TestTableGroupDrainDoesNotTrustALaggingCache(t *testing.T) {
 	c := newCase(t)
-	cluster := c.newMultiTableGroupCluster("tg-cache-lag", removableTG)
+	cluster := c.newDynamicTableGroupCluster("tg-cache-lag", removableTG)
 
 	release := c.holdOnePod(t, cluster, removableTG)
 	unlag := lag.Arm(c.NS, removableTG)
 	t.Cleanup(unlag)
 
-	c.setTableGroups(cluster)
+	c.catalogDrop(cluster, removableTG)
 	c.waitForDrainHeld(cluster, removableTG)
 
 	release()
 	c.waitForTableGroupGone(cluster, removableTG, 60*time.Second)
 	unlag()
+	c.catalogCompleteDrop(cluster, removableTG)
 	c.WaitForClusterHealthy(cluster)
 }
 
-// TestTableGroupRemovalReturnTrip removes a TableGroup, lets the drain
-// handshake delete it, then adds it back. The second TableGroup must be a new
-// object that serves normally: nothing of the first one's drain (its
-// PendingDeletion annotation, its ReadyForDeletion condition) may carry over.
+// TestTableGroupRemovalReturnTrip drops a tablegroup, lets the drain
+// handshake delete it and the drop complete, then creates it again under a
+// new catalog id. The second TableGroup must be a new object that serves
+// normally: nothing of the first one's drain (its PendingDeletion annotation,
+// its ReadyForDeletion condition) may carry over.
+//
+// A tablegroup cannot be created again while it is dropping: the catalog
+// keeps the name until the drop completes. So unlike a spec edit, there is no
+// way back mid-drain to test.
 func TestTableGroupRemovalReturnTrip(t *testing.T) {
 	c := newCase(t)
-	cluster := c.newMultiTableGroupCluster("tg-return-trip", removableTG)
+	cluster := c.newDynamicTableGroupCluster("tg-return-trip", removableTG)
 
 	first, err := c.oneTableGroup(cluster, removableTG)
 	c.NoError(err, "find TableGroup before removal")
 
-	c.setTableGroups(cluster)
+	c.catalogDrop(cluster, removableTG)
 	c.waitForTableGroupGone(cluster, removableTG, 60*time.Second)
+	c.catalogCompleteDrop(cluster, removableTG)
 
-	c.setTableGroups(cluster, removableTG)
+	c.catalogCreate(cluster, removableTG)
 	c.waitForTableGroupServing(cluster, removableTG, 60*time.Second, first.UID)
 	c.WaitForClusterHealthy(cluster)
 	c.RequireQuiescent(10*time.Second, 90*time.Second)
 
 	got, err := c.oneTableGroup(cluster, removableTG)
-	c.NoError(err, "find re-added TableGroup")
+	c.NoError(err, "find re-created TableGroup")
 	c.False(
 		meta.IsStatusConditionTrue(
 			got.Status.Conditions,
 			multigresv1alpha1.ConditionReadyForDeletion,
 		),
-		"re-added TableGroup %s reports ReadyForDeletion",
+		"re-created TableGroup %s reports ReadyForDeletion",
 		got.Name,
 	)
 }
 
-// TestTableGroupReAddedMidDrain reverts a TableGroup's removal while its drain
-// is still in flight. A drain deletes pods, so it is not undone: the old
-// TableGroup must finish draining and be deleted, and a new one must then be
-// created and serve, exactly as for a Shard re-added to a TableGroup's spec
-// mid-drain. What must not happen is the old object being kept because the
-// spec names it again: it still carries PendingDeletion, which nothing
-// clears, so it would stay drained and unreconciled for good.
-func TestTableGroupReAddedMidDrain(t *testing.T) {
-	c := newCase(t)
-	cluster := c.newMultiTableGroupCluster("tg-readd", removableTG)
-
-	first, err := c.oneTableGroup(cluster, removableTG)
-	c.NoError(err, "find TableGroup before removal")
-	release := c.holdOnePod(t, cluster, removableTG)
-
-	c.setTableGroups(cluster)
-	c.waitForDrainHeld(cluster, removableTG)
-
-	c.setTableGroups(cluster, removableTG)
-	c.waitForReAddObserved(cluster, removableTG, first.UID)
-	release()
-
-	c.waitForTableGroupServing(cluster, removableTG, 90*time.Second, first.UID)
-	c.WaitForClusterHealthy(cluster)
-	c.RequireQuiescent(10*time.Second, 90*time.Second)
-}
-
-// TestTableGroupSwapInOneEdit removes one TableGroup and adds another in the
-// same spec update, then reverts the update while the removed one is still
-// draining. Each edit moves two TableGroups at once, so each must be handled
-// on its own terms: the removed one drains to deletion, the added one is
-// created and serves, and the default TableGroup, which neither edit names,
-// is never touched by the handshake at all.
+// TestTableGroupSwapInOneEdit drops one tablegroup and creates another in the
+// same catalog read, while the dropped one's drain is held, then swaps them
+// back once the drop has completed. Each change moves two TableGroups at
+// once, so each must be handled on its own terms: the dropped one drains to
+// deletion, the created one is created and serves, and the default
+// TableGroup, which neither change names, is never touched by the handshake
+// at all.
 func TestTableGroupSwapInOneEdit(t *testing.T) {
 	c := newCase(t)
 	const added = "third"
-	cluster := c.newMultiTableGroupCluster("tg-swap", removableTG)
+	cluster := c.newDynamicTableGroupCluster("tg-swap", removableTG)
 
 	def, err := c.oneTableGroup(cluster, "default")
 	c.NoError(err, "find default TableGroup")
@@ -394,55 +334,27 @@ func TestTableGroupSwapInOneEdit(t *testing.T) {
 	c.NoError(err, "find TableGroup before removal")
 	release := c.holdOnePod(t, cluster, removableTG)
 
-	c.setTableGroups(cluster, added)
+	c.catalogDrop(cluster, removableTG)
+	c.catalogCreate(cluster, added)
 	c.waitForDrainHeld(cluster, removableTG)
 	c.waitForTableGroupServing(cluster, added, 60*time.Second)
 
-	// The return edit: the removed TableGroup back, the added one out.
-	c.setTableGroups(cluster, removableTG)
-	c.waitForReAddObserved(cluster, removableTG, first.UID)
 	release()
+	c.waitForTableGroupGone(cluster, removableTG, 60*time.Second)
+	c.catalogCompleteDrop(cluster, removableTG)
 
+	// The way back: the dropped tablegroup created again, the added one dropped.
+	c.catalogDrop(cluster, added)
+	c.catalogCreate(cluster, removableTG)
 	c.waitForTableGroupGone(cluster, added, 60*time.Second)
+	c.catalogCompleteDrop(cluster, added)
 	c.waitForTableGroupServing(cluster, removableTG, 90*time.Second, first.UID)
 	c.WaitForClusterHealthy(cluster)
 	c.RequireQuiescent(10*time.Second, 90*time.Second)
 
 	got, err := c.oneTableGroup(cluster, "default")
-	c.NoError(err, "find default TableGroup after both edits")
+	c.NoError(err, "find default TableGroup after both changes")
 	c.True(def.UID == got.UID, "default TableGroup was replaced: %s, then %s", def.UID, got.UID)
 	c.Empty(got.Annotations[multigresv1alpha1.AnnotationPendingDeletion],
 		"default TableGroup was marked PendingDeletion")
-}
-
-// TestTableGroupReAddedBrokenMidDrain reverts a TableGroup's removal mid-drain
-// with a spec that cannot resolve, since it names a ShardTemplate that does
-// not exist. The old TableGroup's drain must still finish and delete it: what
-// the spec now asks for being unbuildable is no reason to keep an object
-// that is being torn down either way. Once the template reference is fixed,
-// a fresh TableGroup must be created and serve.
-func TestTableGroupReAddedBrokenMidDrain(t *testing.T) {
-	c := newCase(t)
-	cluster := c.newMultiTableGroupCluster("tg-readd-broken", removableTG)
-
-	first, err := c.oneTableGroup(cluster, removableTG)
-	c.NoError(err, "find TableGroup before removal")
-	release := c.holdOnePod(t, cluster, removableTG)
-
-	c.setTableGroups(cluster)
-	c.waitForDrainHeld(cluster, removableTG)
-
-	c.updateCluster(cluster, func(got *MultigresCluster) {
-		broken := tableGroupConfig(removableTG)
-		broken.Shards[0].ShardTemplate = "does-not-exist"
-		got.Spec.Databases[0].TableGroups = append(got.Spec.Databases[0].TableGroups, broken)
-	})
-	c.waitForReAddObserved(cluster, removableTG, first.UID)
-	release()
-	c.waitForTableGroupGone(cluster, removableTG, 60*time.Second)
-
-	c.setTableGroups(cluster, removableTG)
-	c.waitForTableGroupServing(cluster, removableTG, 90*time.Second, first.UID)
-	c.WaitForClusterHealthy(cluster)
-	c.RequireQuiescent(10*time.Second, 90*time.Second)
 }

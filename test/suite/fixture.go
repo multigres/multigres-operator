@@ -58,6 +58,17 @@ func (c *C) MinimalCluster(name string) *MultigresCluster {
 // APIReader.
 func (c *C) newCluster(name string, with ...func(*MultigresClusterSpec)) *MultigresCluster {
 	c.Helper()
+	return c.newAnnotatedCluster(name, nil, with...)
+}
+
+// newAnnotatedCluster is newCluster for a cluster created with annotations,
+// such as an opt-in the operator reads on its first reconcile.
+func (c *C) newAnnotatedCluster(
+	name string,
+	annotations map[string]string,
+	with ...func(*MultigresClusterSpec),
+) *MultigresCluster {
+	c.Helper()
 
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: adminSecretName, Namespace: c.NS},
@@ -66,7 +77,7 @@ func (c *C) newCluster(name string, with ...func(*MultigresClusterSpec)) *Multig
 	c.NoError(c.Create(secret), "create password secret")
 
 	cluster := &MultigresCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.NS},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.NS, Annotations: annotations},
 		Spec: MultigresClusterSpec{
 			PostgresPasswordSecretRef: PostgresPasswordSecretRef{
 				Name: adminSecretName,

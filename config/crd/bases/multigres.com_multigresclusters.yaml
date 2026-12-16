@@ -2958,7 +2958,12 @@ spec:
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     tablegroups:
-                      description: TableGroups is a list of table groups.
+                      description: |-
+                        TableGroups declares the database's table groups. Only the default
+                        table group can be declared here: the gateway routes every statement
+                        to it, and tables can only be placed in table groups the sharding
+                        catalog holds. Other table groups are created with CREATE TABLEGROUP on
+                        a cluster annotated multigres.com/dynamic-tablegroups: "true".
                       items:
                         description: TableGroupConfig defines a table group within
                           a database.
@@ -8353,6 +8358,10 @@ spec:
                           as default
                         rule: self.filter(x, has(x.default) && x.default).size() ==
                           1
+                      - message: only the default tablegroup can be declared in spec;
+                          create other tablegroups with CREATE TABLEGROUP on a cluster
+                          with the multigres.com/dynamic-tablegroups annotation
+                        rule: self.all(tg, tg.name == 'default')
                   required:
                   - name
                   type: object
