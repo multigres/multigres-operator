@@ -511,41 +511,6 @@ func TestDynamicTableGroups_IDChangeWaitsForThePreviousIncarnation(t *testing.T)
 	}
 }
 
-func TestDynamicTableGroups_SpecNameConflict(t *testing.T) {
-	f := newDynamicFixture(t, true, desiredCommerce(7))
-	f.cluster.Spec.Databases[0].TableGroups = append(
-		f.cluster.Spec.Databases[0].TableGroups,
-		multigresv1alpha1.TableGroupConfig{
-			Name:   "commerce",
-			Shards: []multigresv1alpha1.ShardConfig{{Name: "0-inf"}},
-		},
-	)
-	f.reconcile()
-
-	got := f.tableGroup("commerce")
-	if got == nil {
-		t.Fatal("spec-declared commerce missing")
-	}
-	if got.Labels[multigresv1alpha1.LabelDynamicTableGroup] != "" ||
-		got.Annotations[multigresv1alpha1.AnnotationTableGroupID] != "" ||
-		len(got.Spec.Shards) != 1 {
-		t.Errorf(
-			"spec-declared commerce was merged with the catalog one: labels=%v annotations=%v shards=%d",
-			got.Labels,
-			got.Annotations,
-			len(got.Spec.Shards),
-		)
-	}
-	c := meta.FindStatusCondition(
-		f.cluster.Status.Conditions,
-		multigresv1alpha1.ConditionDynamicTableGroupConflict,
-	)
-	if c == nil || c.Status != metav1.ConditionTrue ||
-		!strings.Contains(c.Message, "postgres/commerce") {
-		t.Errorf("conflict condition = %+v", c)
-	}
-}
-
 func TestDynamicTableGroups_InvalidEntriesSkipped(t *testing.T) {
 	bad := func(string) ([]multiadmin.TableGroup, error) {
 		return []multiadmin.TableGroup{
@@ -559,10 +524,25 @@ func TestDynamicTableGroups_InvalidEntriesSkipped(t *testing.T) {
 			{ID: 0, Name: "zeroid", Shards: []string{"0-inf"}, State: multiadmin.StateCreating},
 			{ID: 4, Name: "dup", Shards: []string{"0-80", "0-80"}, State: multiadmin.StateCreating},
 			{ID: 5, Name: "ok", Shards: []string{"0-inf"}, State: multiadmin.StateCreating},
+			{
+				ID:     6,
+				Name:   "default",
+				Shards: []string{"0-80", "80-inf"},
+				State:  multiadmin.StateActive,
+			},
 		}, nil
 	}
 	f := newDynamicFixture(t, true, bad)
 	f.reconcile()
+	if got := f.tableGroup("default"); got == nil || isDynamic(got) || len(got.Spec.Shards) != 1 {
+		t.Errorf("a catalog entry named default replaced the spec's default tablegroup: %+v", got)
+	}
+	if c := meta.FindStatusCondition(
+		f.cluster.Status.Conditions,
+		multigresv1alpha1.ConditionDynamicTableGroups,
+	); c == nil || !strings.Contains(c.Message, "the default tablegroup is declared in the spec") {
+		t.Errorf("a catalog entry named default was not reported: %+v", c)
+	}
 	for _, n := range []string{"has_upper", "this-name-is-far-too-long-for-k8s", "zeroid", "dup"} {
 		if f.tableGroup(n) != nil {
 			t.Errorf("invalid entry %q provisioned", n)
@@ -604,59 +584,6 @@ func TestBuildCell_PropagatesDynamicTableGroups(t *testing.T) {
 	cluster.Annotations = nil
 	if multigresv1alpha1.DynamicTableGroupsEnabled(build()) {
 		t.Error("Cell carries the annotation without the opt-in")
-	}
-}
-
-func TestDynamicTableGroups_SpecNeverOverwritesAProvisionedOne(t *testing.T) {
-	f := newDynamicFixture(t, true, desiredCommerce(7))
-	f.reconcile()
-	if got := f.tableGroup("commerce"); got == nil || len(got.Spec.Shards) != 2 {
-		t.Fatalf("catalog commerce not provisioned: %+v", got)
-	}
-
-	f.cluster.Spec.Databases[0].TableGroups = append(
-		f.cluster.Spec.Databases[0].TableGroups,
-		multigresv1alpha1.TableGroupConfig{
-			Name:   "commerce",
-			Shards: []multigresv1alpha1.ShardConfig{{Name: "0-inf"}},
-		},
-	)
-	f.reconcile()
-
-	got := f.tableGroup("commerce")
-	if got == nil || pendingDeletion(got) ||
-		got.Labels[multigresv1alpha1.LabelDynamicTableGroup] != "true" ||
-		got.Annotations[multigresv1alpha1.AnnotationTableGroupID] != "7" ||
-		len(got.Spec.Shards) != 2 {
-		t.Fatalf("the spec replaced the provisioned commerce: %+v", got)
-	}
-	conflict := func() *metav1.Condition {
-		return meta.FindStatusCondition(
-			f.cluster.Status.Conditions,
-			multigresv1alpha1.ConditionDynamicTableGroupConflict,
-		)
-	}
-	if c := conflict(); c == nil || !strings.Contains(c.Message, "postgres/commerce") {
-		t.Errorf("conflict condition = %+v", c)
-	}
-
-	// The conflict comes from the existing dynamic TableGroup, not from the
-	// catalog read: it stays when the catalog stops listing the name and
-	// when the opt-in is turned off.
-	f.r.ListDesiredTableGroups = func(context.Context, *multigresv1alpha1.MultigresCluster, string) ([]multiadmin.TableGroup, error) {
-		return nil, nil
-	}
-	f.reconcile()
-	if c := conflict(); c == nil || !strings.Contains(c.Message, "postgres/commerce") {
-		t.Errorf("conflict condition after the catalog stopped listing the name = %+v", c)
-	}
-	delete(f.cluster.Annotations, multigresv1alpha1.AnnotationDynamicTableGroups)
-	f.reconcile()
-	if c := conflict(); c == nil || !strings.Contains(c.Message, "postgres/commerce") {
-		t.Errorf("conflict condition with the opt-in off = %+v", c)
-	}
-	if got := f.tableGroup("commerce"); got == nil || !isDynamic(got) || len(got.Spec.Shards) != 2 {
-		t.Fatalf("the spec replaced the provisioned commerce with the opt-in off: %+v", got)
 	}
 }
 

@@ -100,8 +100,8 @@ func (p *dynamicTableGroupPoller) poll(ctx context.Context) {
 
 // clusterNeedsReconcile reports whether the catalog asks something of cluster
 // that its TableGroups and conditions do not yet show: an entry with no
-// TableGroup of its name and id, a problem or conflict the conditions do not
-// report yet, or a read that fails while the condition still says synced.
+// TableGroup of its name and id, a problem the conditions do not report yet,
+// or a read that fails while the condition still says synced.
 // Everything the conditions already report is left alone: a lasting problem
 // does not reconcile the cluster every tick.
 func (p *dynamicTableGroupPoller) clusterNeedsReconcile(
@@ -129,8 +129,6 @@ func (p *dynamicTableGroupPoller) clusterNeedsReconcile(
 
 	failureReported := meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions,
 		multigresv1alpha1.ConditionDynamicTableGroups, metav1.ConditionFalse)
-	conflictReported := meta.IsStatusConditionTrue(cluster.Status.Conditions,
-		multigresv1alpha1.ConditionDynamicTableGroupConflict)
 
 	for _, db := range cluster.Spec.Databases {
 		desired, err := p.r.listDesiredTableGroups(ctx, cluster, string(db.Name))
@@ -143,8 +141,7 @@ func (p *dynamicTableGroupPoller) clusterNeedsReconcile(
 		plan := planDesiredTableGroups(cluster, db, desired, existing)
 		switch {
 		case len(plan.pending) > 0,
-			len(plan.problems) > 0 && !failureReported,
-			len(plan.conflicts) > 0 && !conflictReported:
+			len(plan.problems) > 0 && !failureReported:
 			return true
 		}
 

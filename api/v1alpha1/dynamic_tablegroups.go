@@ -27,17 +27,13 @@ const (
 	AnnotationTableGroupID = "multigres.com/tablegroup-id"
 
 	// LabelDynamicTableGroup marks TableGroups and Shards the operator
-	// provisioned from the sharding catalog, as opposed to spec-declared ones.
+	// provisioned from the sharding catalog, as opposed to the default
+	// tablegroup the spec declares.
 	LabelDynamicTableGroup = "multigres.com/dynamic-tablegroup"
 
 	// ConditionDynamicTableGroups reports, on a MultigresCluster, whether the
 	// last read of desired tablegroups succeeded and what is provisioned.
 	ConditionDynamicTableGroups = "DynamicTableGroups"
-
-	// ConditionDynamicTableGroupConflict is True on a MultigresCluster while
-	// the catalog lists a tablegroup whose name the spec also declares. The
-	// spec-declared tablegroup is left alone.
-	ConditionDynamicTableGroupConflict = "DynamicTableGroupConflict"
 )
 
 // DynamicTableGroupsEnabled reports whether obj carries the dynamic

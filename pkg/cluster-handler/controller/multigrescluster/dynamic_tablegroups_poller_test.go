@@ -73,26 +73,6 @@ func TestPoller_ReportedProblemsDoNotRequeue(t *testing.T) {
 	}
 }
 
-func TestPoller_SpecConflictRequeuesUntilReported(t *testing.T) {
-	f := newDynamicFixture(t, true, desiredCommerce(7))
-	f.reconcile()
-	f.cluster.Spec.Databases[0].TableGroups = append(
-		f.cluster.Spec.Databases[0].TableGroups,
-		multigresv1alpha1.TableGroupConfig{
-			Name:   "commerce",
-			Shards: []multigresv1alpha1.ShardConfig{{Name: "0-inf"}},
-		},
-	)
-	p, _ := newPoller(f)
-	if !p.clusterNeedsReconcile(t.Context(), f.cluster) {
-		t.Fatal("an unreported spec conflict did not ask for a reconcile")
-	}
-	f.reconcile()
-	if p.clusterNeedsReconcile(t.Context(), f.cluster) {
-		t.Fatal("a reported spec conflict asked for a reconcile every tick")
-	}
-}
-
 func TestPoller_PollSkipsClustersNotOptedIn(t *testing.T) {
 	f := newDynamicFixture(t, false, desiredCommerce(7))
 	p, events := newPoller(f)

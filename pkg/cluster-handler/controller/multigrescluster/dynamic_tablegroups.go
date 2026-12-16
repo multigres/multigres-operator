@@ -20,6 +20,7 @@ import (
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/data-handler/multiadmin"
+	"github.com/multigres/multigres-operator/pkg/resolver"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 )
 
@@ -56,9 +57,8 @@ import (
 //     current default tablegroup, whether or not the catalog is being read.
 //     Images, credentials, TLS, backup and topology changes reach it like any
 //     spec-declared tablegroup.
-//   - A spec-declared tablegroup is never applied over a dynamic one of the
-//     same name. The conflict is reported from the existing TableGroups, so
-//     it is visible whether or not the catalog is being read.
+//   - The catalog never provisions the default tablegroup: the spec declares
+//     it, and an entry named default is reported and skipped.
 //   - A failed read adds nothing and removes nothing.
 
 // multiadminHTTPTimeout bounds one desired-list read.
@@ -150,14 +150,8 @@ func (r *MultigresClusterReconciler) reconcileDynamicTableGroups(
 	active map[string]bool,
 ) error {
 	specDBs := map[multigresv1alpha1.DatabaseName]bool{}
-	conflicts := map[string]bool{}
 	for _, db := range cluster.Spec.Databases {
 		specDBs[db.Name] = true
-		for _, tg := range db.TableGroups {
-			if isDynamic(existing[TableGroupName(cluster.Name, db.Name, tg.Name)]) {
-				conflicts[fmt.Sprintf("%s/%s", db.Name, tg.Name)] = true
-			}
-		}
 	}
 
 	enabled := dynamicTableGroupsEnabled(cluster)
@@ -182,9 +176,6 @@ func (r *MultigresClusterReconciler) reconcileDynamicTableGroups(
 			plan := planDesiredTableGroups(cluster, db, desired, existing)
 			plans[db.Name] = plan
 			problems = append(problems, plan.problems...)
-			for _, c := range plan.conflicts {
-				conflicts[c] = true
-			}
 		}
 	}
 
@@ -231,7 +222,6 @@ func (r *MultigresClusterReconciler) reconcileDynamicTableGroups(
 	if !enabled {
 		meta.RemoveStatusCondition(&cluster.Status.Conditions,
 			multigresv1alpha1.ConditionDynamicTableGroups)
-		setDynamicTableGroupConflictCondition(cluster, conflicts)
 		return nil
 	}
 
@@ -307,7 +297,7 @@ func (r *MultigresClusterReconciler) reconcileDynamicTableGroups(
 		}
 	}
 
-	r.setDynamicTableGroupConditions(cluster, existing, readFailed, problems, conflicts)
+	r.setDynamicTableGroupConditions(cluster, existing, readFailed, problems)
 	return nil
 }
 
@@ -317,16 +307,14 @@ func (r *MultigresClusterReconciler) reconcileDynamicTableGroups(
 type desiredPlan struct {
 	// pending are the valid entries under the cap that have no TableGroup of
 	// their name and catalog id yet. The name may still carry another
-	// incarnation (another id, a spec-declared TableGroup, one draining)
-	// that the reconcile waits on and reports before creating this one.
+	// incarnation (another id, or one draining) that the reconcile waits on
+	// and reports before creating this one.
 	pending []multiadmin.TableGroup
 	// dropping are the valid entries the catalog is dropping, whether or not
 	// anything was ever provisioned for them.
 	dropping []multiadmin.TableGroup
 	// problems are entries that cannot be provisioned, with the reason.
 	problems []string
-	// conflicts are "db/name" entries the spec also declares.
-	conflicts []string
 }
 
 // planDesiredTableGroups classifies every catalog entry of db against
@@ -338,11 +326,6 @@ func planDesiredTableGroups(
 	existing map[string]*multigresv1alpha1.TableGroup,
 ) desiredPlan {
 	var plan desiredPlan
-
-	specNames := map[multigresv1alpha1.TableGroupName]bool{}
-	for _, tg := range db.TableGroups {
-		specNames[tg.Name] = true
-	}
 
 	// Oldest first, so the ones already provisioned keep their place under
 	// the cap and a new entry is the one left out.
@@ -377,11 +360,6 @@ func planDesiredTableGroups(
 		if !want.Provisionable() {
 			continue // a state this operator does not know: neither add nor remove
 		}
-		if specNames[multigresv1alpha1.TableGroupName(want.Name)] {
-			plan.conflicts = append(plan.conflicts, fmt.Sprintf("%s/%s", db.Name, want.Name))
-			continue
-		}
-
 		current := existing[TableGroupName(cluster.Name, db.Name, multigresv1alpha1.TableGroupName(want.Name))]
 		if isDynamic(current) && multigresv1alpha1.TableGroupIDOf(current) == want.ID &&
 			!tgDraining(current) {
@@ -454,6 +432,9 @@ func validateDesiredTableGroup(tg multiadmin.TableGroup) string {
 	if len(tg.Name) > maxNameLen || !resourceNamePattern.MatchString(tg.Name) {
 		return fmt.Sprintf("name is not a lowercase DNS label of at most %d characters", maxNameLen)
 	}
+	if tg.Name == resolver.DefaultSystemTableGroupName {
+		return "the default tablegroup is declared in the spec, not provisioned from the catalog"
+	}
 	if len(tg.Shards) == 0 {
 		return "no shards"
 	}
@@ -510,10 +491,9 @@ func buildDynamicTableGroup(
 }
 
 // priorIncarnationPresent returns why want cannot be applied yet, or "" when
-// it can. A different incarnation of the name (another catalog id, a
-// spec-declared TableGroup being pruned, or this one already on its way out)
-// must be gone completely, Shards included, before the new one is created
-// under the same names.
+// it can. A different incarnation of the name (another catalog id, or this
+// one already on its way out) must be gone completely, Shards included,
+// before the new one is created under the same names.
 func (r *MultigresClusterReconciler) priorIncarnationPresent(
 	ctx context.Context,
 	cluster *multigresv1alpha1.MultigresCluster,
@@ -523,8 +503,6 @@ func (r *MultigresClusterReconciler) priorIncarnationPresent(
 ) (string, error) {
 	if current != nil {
 		switch {
-		case !isDynamic(current):
-			return "waiting for a spec-declared tablegroup of this name to be removed", nil
 		case multigresv1alpha1.TableGroupIDOf(current) != want.ID:
 			return fmt.Sprintf("waiting for tablegroup id %d to be removed",
 				multigresv1alpha1.TableGroupIDOf(current)), nil
@@ -562,7 +540,6 @@ func (r *MultigresClusterReconciler) setDynamicTableGroupConditions(
 	existing map[string]*multigresv1alpha1.TableGroup,
 	readFailed bool,
 	problems []string,
-	conflicts map[string]bool,
 ) {
 	var provisioned []string
 	for _, tg := range existing {
@@ -612,28 +589,4 @@ func (r *MultigresClusterReconciler) setDynamicTableGroupConditions(
 		r.Recorder.Eventf(cluster, "Warning", "DynamicTableGroupsFailed",
 			"%s: %s", cond.Reason, joinCapped(problems))
 	}
-
-	setDynamicTableGroupConflictCondition(cluster, conflicts)
-}
-
-// setDynamicTableGroupConflictCondition reports names ("db/tablegroup") that
-// both the spec and the catalog claim.
-func setDynamicTableGroupConflictCondition(
-	cluster *multigresv1alpha1.MultigresCluster,
-	conflicts map[string]bool,
-) {
-	if len(conflicts) == 0 {
-		meta.RemoveStatusCondition(&cluster.Status.Conditions,
-			multigresv1alpha1.ConditionDynamicTableGroupConflict)
-		return
-	}
-	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
-		Type:   multigresv1alpha1.ConditionDynamicTableGroupConflict,
-		Status: metav1.ConditionTrue,
-		Reason: "DeclaredInSpec",
-		Message: "the catalog lists tablegroups the spec also declares; whichever was " +
-			"provisioned first is kept and the other is ignored: " +
-			joinCapped(slices.Sorted(maps.Keys(conflicts))),
-		ObservedGeneration: cluster.Generation,
-	})
 }

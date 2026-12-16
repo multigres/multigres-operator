@@ -33,10 +33,8 @@ func (r *MultigresClusterReconciler) reconcileDatabases(
 	res *resolver.Resolver,
 ) (bool, error) {
 	// An opted-in cluster lists TableGroups from the API server, not the
-	// informer cache. A dynamic TableGroup created on the previous pass may
-	// not be in the cache yet; a spec edit declaring the same name would then
-	// be applied over it with ForceOwnership, replacing the catalog's shard
-	// list and draining its shards.
+	// informer cache, so a dynamic TableGroup created on the previous pass is
+	// seen even before the cache has it.
 	lister := client.Reader(r.Client)
 	if dynamicTableGroupsEnabled(cluster) && r.APIReader != nil {
 		lister = r.APIReader
@@ -160,9 +158,7 @@ func (r *MultigresClusterReconciler) reconcileDatabases(
 // applyTableGroups applies each TableGroup in the spec whose name is in
 // active, continuing past a failing one so the rest stay current. It returns
 // each database's default tablegroup as the template dynamic tablegroups are
-// shaped from. A spec name that belongs to a dynamic TableGroup is not
-// applied: that would replace its shard list and drain its shards. The
-// conflict is reported by reconcileDynamicTableGroups.
+// shaped from.
 func (r *MultigresClusterReconciler) applyTableGroups(
 	ctx context.Context,
 	cluster *multigresv1alpha1.MultigresCluster,
@@ -203,9 +199,6 @@ func (r *MultigresClusterReconciler) applyTableGroups(
 			}
 			if tg.Default && len(resolvedShards) > 0 {
 				templates[db.Name] = dynamicTemplate{db: db, cfg: *tg, shard: resolvedShards[0]}
-			}
-			if isDynamic(existing[desired.Name]) {
-				continue
 			}
 			if err := r.applyTableGroup(ctx, cluster, desired, existing[desired.Name]); err != nil {
 				errs = append(errs, err)

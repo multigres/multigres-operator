@@ -1959,14 +1959,11 @@ func TestResolver_ValidateClusterLogic_LiteMode(t *testing.T) {
 			}),
 			wantErr: "lite mode requires exactly one database, found 2",
 		},
-		"Two table groups": {
+		"No table group": {
 			cluster: liteCluster(func(s *multigresv1alpha1.MultigresClusterSpec) {
-				s.Databases[0].TableGroups = append(
-					s.Databases[0].TableGroups,
-					multigresv1alpha1.TableGroupConfig{Name: "orders"},
-				)
+				s.Databases[0].TableGroups = nil
 			}),
-			wantErr: "lite mode requires exactly one table group in database 'postgres', found 2",
+			wantErr: "lite mode requires exactly one table group in database 'postgres', found 0",
 		},
 		"Two shards": {
 			cluster: liteCluster(func(s *multigresv1alpha1.MultigresClusterSpec) {

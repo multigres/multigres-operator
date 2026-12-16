@@ -146,7 +146,7 @@ func TestResolver_ValidateClusterLogic_DurabilityShardIsolation(t *testing.T) {
 	t.Parallel()
 
 	for _, policy := range []string{"AT_LEAST_2", "MULTI_CELL_AT_LEAST_2"} {
-		for _, boundary := range []string{"shard", "tablegroup", "database"} {
+		for _, boundary := range []string{"shard", "database"} {
 			t.Run(policy+"/"+boundary, func(t *testing.T) {
 				t.Parallel()
 				shard := func(cell multigresv1alpha1.CellName) multigresv1alpha1.ShardConfig {
@@ -172,10 +172,6 @@ func TestResolver_ValidateClusterLogic_DurabilityShardIsolation(t *testing.T) {
 				case "shard":
 					second.Name = "80-inf"
 					db.TableGroups[0].Shards = append(db.TableGroups[0].Shards, second)
-				case "tablegroup":
-					db.TableGroups = append(db.TableGroups, multigresv1alpha1.TableGroupConfig{
-						Name: "other", Shards: []multigresv1alpha1.ShardConfig{second},
-					})
 				case "database":
 					cluster.Spec.Databases = append(
 						cluster.Spec.Databases,
