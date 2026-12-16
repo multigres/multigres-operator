@@ -340,6 +340,26 @@ func shardTLSConfigured(shard *multigresv1alpha1.Shard) bool {
 	return shard.Spec.InternalTLS.IsEnabled()
 }
 
+// multipoolerClientTLSArgs returns the flags with which a component dials
+// poolers over the shard's internal mTLS: the mounted certificate as its
+// client identity, the CA to verify a pooler with, and the name a pooler's
+// certificate carries. Without them the dial is plaintext, which a pooler
+// serving TLS refuses.
+func multipoolerClientTLSArgs(shard *multigresv1alpha1.Shard) []string {
+	return []string{
+		"--multipooler-grpc-cert", ShardTLSCertFile,
+		"--multipooler-grpc-key", ShardTLSKeyFile,
+		"--multipooler-grpc-ca", ShardTLSCAFile,
+		"--multipooler-grpc-server-name",
+		multigresv1alpha1.ComponentCertCommonName(
+			multigresv1alpha1.ComponentMultiPoolerTLS,
+			shard.Labels[metadata.LabelMultigresCluster],
+			shard.Namespace,
+		),
+		"--multipooler-grpc-require-tls",
+	}
+}
+
 func buildShardTLSVolume(shard *multigresv1alpha1.Shard, component string) corev1.Volume {
 	defaultMode := int32(0o444)
 	return corev1.Volume{
@@ -641,6 +661,11 @@ func buildMultipoolerContainer(
 			"--grpc-ca", ShardTLSCAFile,
 			"--grpc-server-ca", ShardTLSCAFile,
 		)
+		// A pooler also dials other poolers: a primary other than the catalog
+		// primary reads its admission fences from the catalog primary, and a
+		// pooler of a non-default tablegroup asks the default primary how its
+		// tablegroup is served at startup.
+		args = append(args, multipoolerClientTLSArgs(shard)...)
 	}
 	if multigresv1alpha1.TopoClientTLSConfigured(shard.Spec.GlobalTopoServer) {
 		args = append(args, multigresv1alpha1.TopoClientTLSArgs()...)
@@ -961,17 +986,8 @@ func buildMultiorchContainer(shard *multigresv1alpha1.Shard, cellName string) co
 			"--grpc-key", ShardTLSKeyFile,
 			"--grpc-ca", ShardTLSCAFile,
 			"--grpc-server-ca", ShardTLSCAFile,
-			"--multipooler-grpc-cert", ShardTLSCertFile,
-			"--multipooler-grpc-key", ShardTLSKeyFile,
-			"--multipooler-grpc-ca", ShardTLSCAFile,
-			"--multipooler-grpc-server-name",
-			multigresv1alpha1.ComponentCertCommonName(
-				multigresv1alpha1.ComponentMultiPoolerTLS,
-				shard.Labels[metadata.LabelMultigresCluster],
-				shard.Namespace,
-			),
-			"--multipooler-grpc-require-tls",
 		)
+		args = append(args, multipoolerClientTLSArgs(shard)...)
 	}
 	if multigresv1alpha1.TopoClientTLSConfigured(shard.Spec.GlobalTopoServer) {
 		args = append(args, multigresv1alpha1.TopoClientTLSArgs()...)

@@ -1254,21 +1254,34 @@ func TestShardTLSContainerArgsAndMounts(t *testing.T) {
 		},
 	}
 
-	t.Run("multipooler gets internal grpc listener mTLS when enabled", func(t *testing.T) {
-		c := buildMultipoolerContainer(
-			shard,
-			multigresv1alpha1.PoolSpec{},
-			"primary",
-			"zone1",
-			"p-tls1234",
-		)
+	t.Run(
+		"multipooler gets internal listener and multipooler client mTLS when enabled",
+		func(t *testing.T) {
+			c := buildMultipoolerContainer(
+				shard,
+				multigresv1alpha1.PoolSpec{},
+				"primary",
+				"zone1",
+				"p-tls1234",
+			)
 
-		assertFlagValue(t, c.Args, "--grpc-cert", ShardTLSCertFile)
-		assertFlagValue(t, c.Args, "--grpc-key", ShardTLSKeyFile)
-		assertFlagValue(t, c.Args, "--grpc-ca", ShardTLSCAFile)
-		assertFlagValue(t, c.Args, "--grpc-server-ca", ShardTLSCAFile)
-		assertReadOnlyVolumeMount(t, c.VolumeMounts, ShardTLSVolumeName, ShardTLSMountPath)
-	})
+			assertFlagValue(t, c.Args, "--grpc-cert", ShardTLSCertFile)
+			assertFlagValue(t, c.Args, "--grpc-key", ShardTLSKeyFile)
+			assertFlagValue(t, c.Args, "--grpc-ca", ShardTLSCAFile)
+			assertFlagValue(t, c.Args, "--grpc-server-ca", ShardTLSCAFile)
+			assertFlagValue(t, c.Args, "--multipooler-grpc-cert", ShardTLSCertFile)
+			assertFlagValue(t, c.Args, "--multipooler-grpc-key", ShardTLSKeyFile)
+			assertFlagValue(t, c.Args, "--multipooler-grpc-ca", ShardTLSCAFile)
+			assertFlagValue(
+				t,
+				c.Args,
+				"--multipooler-grpc-server-name",
+				"multipooler.test.default.multigres.internal",
+			)
+			assertContainsFlag(t, c.Args, "--multipooler-grpc-require-tls")
+			assertReadOnlyVolumeMount(t, c.VolumeMounts, ShardTLSVolumeName, ShardTLSMountPath)
+		},
+	)
 
 	t.Run(
 		"multiorch gets internal listener and multipooler client mTLS when enabled",
@@ -1319,6 +1332,11 @@ func TestShardTLSContainerArgsAndMounts(t *testing.T) {
 				"--grpc-key",
 				"--grpc-ca",
 				"--grpc-server-ca",
+				"--multipooler-grpc-cert",
+				"--multipooler-grpc-key",
+				"--multipooler-grpc-ca",
+				"--multipooler-grpc-server-name",
+				"--multipooler-grpc-require-tls",
 			} {
 				assertNotContainsFlag(t, multipooler.Args, flag)
 			}
