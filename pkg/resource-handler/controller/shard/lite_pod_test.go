@@ -46,6 +46,7 @@ func TestBuildLiteContainer_Args(t *testing.T) {
 		"--postgres-unrecoverable-timeout=0",
 		"--log-level=info",
 		"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+		"--connpool-user-reserved-inactivity-timeout=24h0m0s",
 	}
 	hostname := "--hostname=$(POD_IP)"
 
@@ -484,8 +485,9 @@ func TestPublicTLSChangesOnlyLitePod(t *testing.T) {
 func TestBuildLitePod_WithoutPublicTLSOnlyChangesRecoveryPolicy(t *testing.T) {
 	// These hashes were captured from 74f2e3db before applying Lite public TLS
 	// support, including its image defaults and internal mTLS flags. Keep them
-	// fixed. The recovery timeout override intentionally changes every Lite pod;
-	// remove only that flag to prove public TLS still introduces no other changes.
+	// fixed. The recovery timeout and reserved inactivity timeout overrides
+	// intentionally change every Lite pod; remove only those flags to prove
+	// public TLS still introduces no other changes.
 	for _, tc := range []struct {
 		name        string
 		internalTLS *multigresv1alpha1.InternalTLSConfig
@@ -525,8 +527,10 @@ func TestBuildLitePod_WithoutPublicTLSOnlyChangesRecoveryPolicy(t *testing.T) {
 				require.NotEqual(t, tc.wantHashes[i], ComputeSpecHash(pod))
 				args := pod.Spec.Containers[0].Args
 				require.Contains(t, args, "--postgres-unrecoverable-timeout=0")
+				require.Contains(t, args, "--connpool-user-reserved-inactivity-timeout=24h0m0s")
 				pod.Spec.Containers[0].Args = slices.DeleteFunc(args, func(arg string) bool {
-					return arg == "--postgres-unrecoverable-timeout=0"
+					return arg == "--postgres-unrecoverable-timeout=0" ||
+						arg == "--connpool-user-reserved-inactivity-timeout=24h0m0s"
 				})
 				require.Equal(t, tc.wantHashes[i], ComputeSpecHash(pod))
 			})
