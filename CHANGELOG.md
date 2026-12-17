@@ -15,8 +15,13 @@ All notable changes to the Multigres Operator are documented in this file.
 
 - **Poolers dial other poolers over internal TLS.** With internal TLS enabled, multipooler pods now get the `--multipooler-grpc-*` client flags that multiorch already had, using the pod's mounted multipooler certificate. Without them, a pooler dialed other poolers in plaintext, which a pooler serving TLS refuses: every primary but the catalog primary reads its admission fences from the catalog primary, and a pooler of a non-default tablegroup asks the default primary how its tablegroup is served when it starts (multigres commit `4e217db5` and later). The new arguments change the pool pods' spec, so pooler pods of clusters with internal TLS are rolled once on upgrade.
 
+### Bug Fixes
+
+- **Default pools now bootstrap.** Since multigres/multigres#1349, multiorch only initializes a shard whose initial cohort survives losing any one pooler, so the previous default of 2 poolers for a single-cell pool left new shards without a primary (#684). A pool without `replicasPerCell` now defaults to 3 in one cell and 2 per cell across two cells (1 per cell from three cells up, unchanged). The webhook also warns when an explicit layout meets the durability policy but could not bootstrap.
+
 ### Breaking
 
+- **Pools whose replica count comes from a template gain poolers on upgrade.** Clusters admitted through the webhook without templates keep the `replicasPerCell` it stored. A pool resolved from a ShardTemplate that does not set `replicasPerCell` picks up the new default when the operator is upgraded: a single-cell pool scales from 2 to 3 poolers and a two-cell pool from 1 to 2 per cell, each with a new PVC. Set `replicasPerCell` explicitly in the template to keep the current count.
 - **Rollback with dynamic tablegroups is destructive.** A `MultigresCluster` annotated `multigres.com/dynamic-tablegroups: "true"` provisions TableGroups from the Multigres sharding catalog. An operator release before this one computes the wanted TableGroups from the spec alone and drains and deletes every dynamic one, with its Shards and PVCs per their deletion policy, while the catalog still lists them; re-upgrading provisions them again from empty. Remove the annotation and empty the catalog before rolling back an opted-in cluster.
 
 ---
