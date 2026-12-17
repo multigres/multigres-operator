@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -349,6 +350,16 @@ func (r *MultigresClusterReconciler) Reconcile(
 		childSpan.End()
 	}
 
+	previousBackupProblem := meta.FindStatusCondition(
+		cluster.Status.Conditions,
+		multigresv1alpha1.ConditionTerminalError,
+	)
+	// Copy the previous diagnosis before reconcileTopology mutates the slice.
+	var previousBackupMessage string
+	if previousBackupProblem != nil && previousBackupProblem.Reason == reasonInvalidBackupLocation {
+		previousBackupMessage = previousBackupProblem.Message
+	}
+
 	{
 		ctx, childSpan := monitoring.StartChildSpan(ctx, "MultigresCluster.ReconcileTopology")
 		result, err := r.reconcileTopology(ctx, cluster, res, pendingCells)
@@ -409,9 +420,18 @@ func (r *MultigresClusterReconciler) Reconcile(
 		childSpan.End()
 	}
 
+	backupProblem := meta.FindStatusCondition(
+		cluster.Status.Conditions,
+		multigresv1alpha1.ConditionTerminalError,
+	)
+	if backupProblem != nil && backupProblem.Reason == reasonInvalidBackupLocation &&
+		backupProblem.Message != previousBackupMessage {
+		r.Recorder.Event(cluster, corev1.EventTypeWarning, "ConfigError", backupProblem.Message)
+	}
+
 	// After updateStatus, because retiring the managed global topology waits on
 	// the Healthy phase it just computed, and after reconcileTopology, which
-	// has by now registered every cell and database in the external topology.
+	// has by now registered cells and distributed databases in the external topology.
 	// Skipped while cells or databases are still being deleted: the cluster is
 	// not settled.
 	var retireResult ctrl.Result

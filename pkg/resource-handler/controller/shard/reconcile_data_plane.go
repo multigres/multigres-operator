@@ -165,7 +165,7 @@ func (r *ShardReconciler) reconcileDataPlane(
 	// and wiping its data PVC so it re-bootstraps from backup. Runs before the
 	// drain state machine: a quarantined node is already down, so replacing it is
 	// the priority disruptive action this cycle.
-	{
+	if !rollout.holdReplacements {
 		_, childSpan := monitoring.StartChildSpan(ctx, "Shard.ReconcileQuarantineRemediation")
 		acted, err := r.reconcileQuarantineRemediation(ctx, store, shard)
 		if err != nil {

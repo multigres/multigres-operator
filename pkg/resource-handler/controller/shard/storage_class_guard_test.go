@@ -81,7 +81,7 @@ func TestValidateStorageClassDependencies(t *testing.T) {
 		shard := &multigresv1alpha1.Shard{
 			ObjectMeta: metav1.ObjectMeta{Name: "test-shard", Namespace: "default"},
 			Spec: multigresv1alpha1.ShardSpec{
-				Backup: filesystemBackup("backup-sc"),
+				SidecarBackupLocation: filesystemBackup("backup-sc"),
 				Pools: map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec{
 					"primary": {
 						Storage: multigresv1alpha1.StorageSpec{Size: "10Gi", Class: "fast"},
@@ -113,7 +113,7 @@ func TestValidateStorageClassDependencies(t *testing.T) {
 		shard := &multigresv1alpha1.Shard{
 			ObjectMeta: metav1.ObjectMeta{Name: "test-shard", Namespace: "default"},
 			Spec: multigresv1alpha1.ShardSpec{
-				Backup: filesystemBackup("backup-sc"),
+				SidecarBackupLocation: filesystemBackup("backup-sc"),
 				Pools: map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec{
 					"primary": {Storage: multigresv1alpha1.StorageSpec{Size: "10Gi"}},
 				},
@@ -161,7 +161,9 @@ func TestValidateStorageClassDependencies(t *testing.T) {
 	t.Run("missing backup class reports the backup dependency", func(t *testing.T) {
 		shard := &multigresv1alpha1.Shard{
 			ObjectMeta: metav1.ObjectMeta{Name: "test-shard", Namespace: "default"},
-			Spec:       multigresv1alpha1.ShardSpec{Backup: filesystemBackup("missing-sc")},
+			Spec: multigresv1alpha1.ShardSpec{
+				SidecarBackupLocation: filesystemBackup("missing-sc"),
+			},
 		}
 		r := newReconciler(shard)
 
@@ -221,7 +223,7 @@ func TestValidateStorageClassDependencies(t *testing.T) {
 		shard := &multigresv1alpha1.Shard{
 			ObjectMeta: metav1.ObjectMeta{Name: "test-shard", Namespace: "default"},
 			Spec: multigresv1alpha1.ShardSpec{
-				Backup: filesystemBackup("missing-backup-sc"),
+				SidecarBackupLocation: filesystemBackup("missing-backup-sc"),
 				Pools: map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec{
 					"primary": {
 						Storage: multigresv1alpha1.StorageSpec{
@@ -853,7 +855,7 @@ func storageClassGateShard(backupClass, poolClass string) *multigresv1alpha1.Sha
 			Multiorch: multigresv1alpha1.MultiorchSpec{
 				Cells: []multigresv1alpha1.CellName{"zone1"},
 			},
-			Backup: &multigresv1alpha1.BackupConfig{
+			SidecarBackupLocation: &multigresv1alpha1.BackupConfig{
 				Type: multigresv1alpha1.BackupTypeFilesystem,
 				Filesystem: &multigresv1alpha1.FilesystemBackupConfig{
 					Storage: multigresv1alpha1.StorageSpec{Size: "10Gi", Class: backupClass},

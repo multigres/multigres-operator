@@ -204,7 +204,7 @@ These operations are **not supported by the operator** and should be documented 
 | Multiple cells/zones | ✅ | ✅ |
 | Multiple pools | ✅ | ✅ (append-only) |
 | Resharding | ❌ (not in current roadmap) | ❌ |
-| Backup to S3 | ✅ (recently added) | ✅ (via `credentialsSecret` or `useEnvCredentials`) |
+| Backup to S3 | ✅ (recently added) | ✅ (via the pgBackRest sidecar) |
 | Backup to filesystem | ✅ | ✅ (via shared PVC) |
 | Failover (auto) | ✅ (via multiorch) | ✅ (handled by multiorch) |
 | pgBackRest TLS certs | ✅ (via cert-manager in demo) | ✅ (via auto-generated or user-provided Secret) |
@@ -613,58 +613,37 @@ Backups in Multigres are **per-shard**. Each shard has its own pgBackRest "stanz
     -   If no replica is available (or `forcePrimary=true`), it selects the PRIMARY.
     -   *Logic location*: `go/services/multiadmin/backup.go:findPoolerForBackup`
 3.  **Execution**: MultiAdmin sends a gRPC `Backup` request to the selected pooler's `multipooler` process.
-4.  **Action**: The `multipooler` runs `pgbackrest backup` locally.
+4.  **Action**: The pooler requests a backup over the sidecar’s control Unix socket. The sidecar runs `pgbackrest backup`.
     -   It uses the shard-specific stanza name.
     -   It connects to the repository (Filesystem PVC or S3).
-    -   If running on a replica, it connects to the primary's Postgres (via `pg2-host`) to fetch WAL files if needed.
+    -   A replica backup can contact the primary’s pgBackRest TLS listener on port 8432.
 
 > [!NOTE]
 > **One pod does the work.** The backup does not run on all pods simultaneously. MultiAdmin orchestrates this uniqueness by appointing a single executor for each backup job.
+
+The Lite and distributed pod builders start pgBackRest as a native sidecar before the PostgreSQL container. Its startup probe checks the control socket, not repository health. PostgreSQL mounts the separate WAL socket for archive push/get, and multipooler (or minigres in Lite) mounts the control socket. Both sockets use separate `emptyDir` volumes. The sidecar stays up while PostgreSQL shuts down, so final WAL archiving can still reach it.
 
 ### 10.2 Backup Storage Backends
 
 The operator's `BackupConfig` API (v1alpha1) supports two storage backends:
 
 #### A. Filesystem (Shared PVC)
--   **Mechanism**: A single PersistentVolumeClaim is mounted to `/backups` on **all pods** in the shard.
+-   **Mechanism**: Each database pod’s sidecar mounts the shared PVC root at `/backups`. A configured repository base such as `/backups/lite` remains a subdirectory of that PVC.
 -   **Requirement**: The underlying storage class must support **ReadWriteMany (RWX)** if pods are scheduled on different nodes.
 -   **Pros**: Simple for single-node testing (Kind) or NFS-backed clusters.
 -   **Cons**: Single point of failure; performance bottlenecks; requires RWX storage.
 
 #### B. S3 (Object Storage)
--   **Mechanism**: All pods connect directly to an S3 bucket. The backup volume uses `EmptyDir` instead of a PVC.
--   **Requirement**: AWS credentials via one of three mutually exclusive methods: `serviceAccountName` (IRSA — recommended for EKS), `credentialsSecret` (K8s Secret with `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`), or EC2 instance metadata (default). Requires internet/VPC connectivity to S3.
+-   **Mechanism**: The sidecars connect directly to S3. There is no backup volume or `/backups` mount.
+-   **Requirement**: The sidecar uses web identity for `serviceAccountName`, projected key files for `credentialsSecret`, or pgBackRest `auto` mode (including EC2 instance profile via IMDS) when neither is set. Requires network connectivity to S3.
 -   **Pros**: No shared volume required; works across zones/regions; highly durable; standard production choice.
 -   **Cons**: Requires external service setup (S3 bucket + credentials).
 
-> **Note on the EmptyDir in S3 mode:** When using S3, pgbackrest writes directly to S3 and does not use the `/backups` mount path for its repository. The `EmptyDir` volume mounted at `/backups` is an **unused placeholder**. It exists because `buildSharedBackupVolume()` always returns a volume (PVC for filesystem, EmptyDir for S3) and the container spec always includes the corresponding mount — this keeps the pod spec and spec-hash logic unconditional, avoiding conditional volume mounts and the complexity they would introduce. In the future, we may want to remove the EmptyDir mount entirely for S3 mode to avoid confusion, but the current approach is simpler and has no runtime cost.
+The S3 endpoint uses TLS. An optional `s3.ca` projects a specific Secret or ConfigMap key. If it is missing, the sidecar retains the configured CA path and refuses repository work rather than trusting another CA. `s3.verifyTLS: false` disables verification and is mutually exclusive with `s3.ca`.
 
 ### 10.3 Configuration API
 
-The `MultigresCluster` CRD now includes a `spec.backup` section used to configure the backend:
-
-```yaml
-spec:
-  backup:
-    type: "filesystem" # or "s3"
-    filesystem:
-      path: "/backups"
-      storage:
-        size: "10Gi"
-        class: "standard-rwx"
-    s3:
-      bucket: "my-backups"
-      region: "us-east-1"
-      endpoint: "http://minio:9000"  # optional, for S3-compatible stores
-      keyPrefix: "my-cluster"        # optional
-      useEnvCredentials: true         # optional, for static creds from credentialsSecret
-      credentialsSecret: "aws-creds" # optional, K8s Secret with AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
-      serviceAccountName: "multigres-backup" # optional, for IRSA-based auth (mutually exclusive with credentialsSecret/useEnvCredentials)
-```
-
-This configuration is propagated to:
-1.  **Etcd Topology**: The operator writes the backup configuration (S3 credentials, paths) into the `ClusterMetadata` or `ShardMetadata` in etcd.
-2.  **PgBackRest Config**: The `multipooler` generates `pgbackrest.conf` based on the topology data.
+See [Backup & Restore](../backup-restore.md) for `spec.backup` examples. Topology records the active repository location; the operator propagates it to the Shard and renders it into the sidecar arguments. The pooler checks the sidecar’s location fingerprint against topology. The sidecar builds pgBackRest configuration and gets credentials separately; topology does not carry the credential files.
 
 ### Understanding the pgBackRest Repository
 
@@ -739,16 +718,7 @@ Because `expire-auto=n` globally, the `expire` command does **not** run automati
 
 ### When WAL Archiving Runs
 
-WAL archiving is configured during `InitializeEmptyPrimary` in `postgresql.auto.conf`:
-
-```
-archive_mode = 'on'
-archive_command = 'pgbackrest --stanza=<stanza> --config=<path> archive-push %p'
-```
-
-PostgreSQL has a built-in **archiver process** that runs continuously as a background worker. When a WAL segment is complete (16 MB of transaction log data), the archiver invokes the `archive_command` to ship it. In this case, the `archive_command` calls pgBackRest's `archive-push` subcommand, which handles compression (zstandard), transfer to the repository (filesystem or S3), and integrity verification.
-
-In other words: **PostgreSQL decides WHEN to archive** (when a segment fills up), and **pgBackRest handles HOW** (compression, transport, storage). Multigres's role is simply to configure this at bootstrap by writing the `archive_mode` and `archive_command` settings — after that, the archiving runs autonomously without any multigres involvement.
+PostgreSQL invokes its `archive_command` when a WAL segment is ready to archive. For managed pods, the command uses the WAL Unix socket to request archive-push from the sidecar. The sidecar invokes pgBackRest to archive the segment to the filesystem or S3 repository. Where the pooler configures a `restore_command`, it also uses the WAL socket for archive-get.
 
 ### Replica Auto-Restore (MonitorPostgres)
 
@@ -963,16 +933,9 @@ We recommend **option 2 (controller timer)**. Here is a comparison:
 
 ---
 
-### Gap 3: S3 Backup Support in the Operator — ✅ Resolved
+### Gap 3: S3 Backup Support in the Operator (Resolved)
 
-**Status**: Fully implemented and verified with end-to-end Kind deployment.
-
-All three required changes are complete:
-1.  ✅ **`registerDatabaseInTopology`** in the shard controller's `shard_controller.go` now writes `BackupLocation_S3{Bucket, Region, Endpoint, KeyPrefix, UseEnvCredentials}` to etcd when backup type is S3.
-2.  ✅ **AWS credentials injected** via the `s3EnvVars()` helper in resource-handler `containers.go`. Both `postgres` and `multipooler` containers receive `AWS_REGION`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` (from a referenced K8s Secret via `credentialsSecret`, or from pod-level env via `useEnvCredentials`).
-3.  ✅ **Shared backup PVC skipped** for S3 — `reconcileSharedBackupPVC` returns early, and `buildSharedBackupVolume` uses `EmptyDir` instead of a PVC claim.
-
-**API additions**: `S3BackupConfig` now includes `credentialsSecret` (name of a K8s Secret containing `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`).
+The operator registers the S3 location in topology and renders it into the sidecar configuration. The sidecar uses the configured S3 credential mode and does not mount a shared backup volume in S3 mode. See [§10](#10-pgbackrest--backup-infrastructure).
 
 ---
 
@@ -1055,11 +1018,11 @@ This means the operator sees a pod that is `NOT_SERVING` but has no way to disti
 
 ### Gap 7: pgBackRest TLS Certificate Handling
 
-**Problem**: The multipooler's pgBackRest server requires TLS certificates for inter-node communication. Specifically, when a **standby** takes a backup, it connects to the pgBackRest TLS server running on the **primary** via `pg2-host-type=tls`, passing `--pg2-host-cert-file`, `--pg2-host-key-file`, and `--pg2-host-ca-file`. This requires server cert/key on the primary and matching client cert/key + CA cert on the standby. Without TLS certs provisioned, standby-initiated backups fail. In our current kind setup, this isn't an issue because we only run single-replica shards (primary takes its own backup locally), but it is a **blocker for multi-replica production deployments**.
+**Problem**: The pgBackRest sidecar’s peer listener requires TLS certificates for inter-node communication. Specifically, when a **standby** takes a backup, it connects to the pgBackRest TLS server running on the **primary** via `pg2-host-type=tls`, passing `--pg2-host-cert-file`, `--pg2-host-key-file`, and `--pg2-host-ca-file`. This requires server cert/key on the primary and matching client cert/key + CA cert on the standby. Without TLS certs provisioned, standby-initiated backups fail. In our current kind setup, this isn't an issue because we only run single-replica shards (primary takes its own backup locally), but it is a **blocker for multi-replica production deployments**.
 
 **Recommended owner**: **Operator**
 
-**When TLS is needed**: Only when pgBackRest communicates between pods. The pgBackRest config template (`pgbackrest_template.conf`) always configures `tls-server-*` settings, and multipooler passes `pg2-host-type=tls` when a standby connects to a primary for backup. So TLS certs must be provisioned for any shard with `replicas > 1`.
+**When TLS is needed**: pgBackRest uses mutual TLS between pods. The sidecar on the standby connects to the primary sidecar’s pgBackRest listener for a standby-initiated backup. Only the sidecar mounts the peer certificates.
 
 **Current state: `pkg/cert` is already implemented**
 
@@ -1074,12 +1037,12 @@ The generic `pkg/cert` module (previously `pkg/webhook/cert/`) is now fully oper
 | `Owner` reference | ✅ Implemented | Set to Shard CR for garbage collection |
 | Background rotation | ✅ Implemented | Auto-rotates before expiry |
 
-**Upstream pgBackRest TLS details** (from `config/pgbackrest/pgbackrest_template.conf` and `go/provisioner/local/tls.go`):
+**pgBackRest sidecar TLS details** (see `go/services/pgbackrestd/render.go` in Multigres):
 
-- **Expected cert files on disk**: `pgbackrest.crt`, `pgbackrest.key`, `ca.crt` in a configurable `CertDir`
-- **Auth model**: `tls-server-auth=pgbackrest=*` — pgBackRest authorizes by Common Name. Any cert with CN `pgbackrest` is accepted. This means **all pods in a shard can share the same cert** — per-pod certs are not required.
-- **ExtKeyUsage**: `ServerAuth + ClientAuth` (line 127 of upstream `tls.go`). Both sides (pgctld server on primary, multipooler client on standby) use the same cert for mutual TLS.
-- **Command-line flags**: multipooler accepts `--pgbackrest-cert-file`, `--pgbackrest-key-file`, `--pgbackrest-ca-file`; pgctld reads from `CertDir` config.
+- **Expected cert files on disk**: `pgbackrest.crt`, `pgbackrest.key`, `ca.crt` in the configured certificate directory.
+- **Auth model**: `tls-server-auth=pgbackrest=multigres` authorizes the certificate common name `pgbackrest` for the `multigres` stanza only. Sidecars in a shard can share the same trusted certificate.
+- **ExtKeyUsage**: `ServerAuth + ClientAuth` lets the sidecars use the same certificate for both ends of mutual TLS.
+- **Command-line flags**: The sidecar reads the projected certificates from `--tls-cert-dir`.
 
 **Current state: ✅ Fully Implemented**
 
@@ -1087,7 +1050,7 @@ The operator now fully supports pgBackRest TLS certificates with a dual-mode des
 
 1. **Auto-Generated Certificates (Default Mode)**
    - Uses the built-in `pkg/cert` module to generate a per-shard CA Secret (`{shard}-pgbackrest-ca`) and server TLS Secret (`{shard}-pgbackrest-tls`).
-   - The certificates use `ExtKeyUsages: ServerAuth + ClientAuth` (mutual TLS) and Common Name `pgbackrest` (matching upstream `tls-server-auth=pgbackrest=*`).
+   - The certificates use `ExtKeyUsages: ServerAuth + ClientAuth` (mutual TLS) and Common Name `pgbackrest` (matching `tls-server-auth=pgbackrest=multigres`).
    - Certificates are automatically rotated by the operator before expiration.
 
 2. **User-Provided Certificates (cert-manager compatible)**
@@ -1100,7 +1063,7 @@ The operator now fully supports pgBackRest TLS certificates with a dual-mode des
 Both modes use a unified volume mounting strategy:
 - The operator creates a `projected` volume referencing the CA Secret and the TLS Secret.
 - The TLS Secret items (`tls.crt` and `tls.key`) are explicitly renamed in the projection to `pgbackrest.crt` and `pgbackrest.key`.
-- This renaming is necessary because pgctld strictly expects these specific filenames, while cert-manager outputs `tls.crt`/`tls.key`. By using projected volumes, the operator provides seamless cert-manager compatibility without requiring users to manually rename keys.
+- The sidecar expects these filenames, while cert-manager outputs `tls.crt`/`tls.key`. By using projected volumes, the operator provides seamless cert-manager compatibility without requiring users to manually rename keys.
 
 **CRD Additions**:
 - `spec.backup.pgbackrestTLS.secretName` (optional) — reference to a user-provided TLS Secret. If unset, operator auto-generates.
