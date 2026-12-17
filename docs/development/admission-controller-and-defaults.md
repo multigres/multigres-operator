@@ -96,6 +96,8 @@ This logic is embedded directly into the CRD's OpenAPI v3.1 schema and is enforc
 `rule="self.all(db, db.name == 'postgres' && db.default == true)", message="in v1alpha1, only the single system database named 'postgres' is supported"`
 * **Mandatory Default (`TableGroup`):** Ensure routing validity.
 `rule="self.filter(x, has(x.default) && x.default).size() == 1", message="every database must have exactly one tablegroup marked as default"`
+* **Default TableGroup Only (`TableGroup`):** Only the default tablegroup can be declared in the spec. Other tablegroups come from the sharding catalog (`CREATE TABLEGROUP` on a cluster annotated `multigres.com/dynamic-tablegroups: "true"`), since the gateway routes every statement to the default tablegroup and tables can only be placed in catalog tablegroups. An existing cluster that declares another tablegroup is kept by CRD validation ratcheting only while that list is unchanged.
+`rule="self.all(tg, tg.name == 'default')", message="only the default tablegroup can be declared in spec; create other tablegroups with CREATE TABLEGROUP on a cluster with the multigres.com/dynamic-tablegroups annotation"`
 * **External Gateway Annotation Guard (`ExternalGatewayConfig`):** Reject annotations that use the `multigres.com/` prefix.
 `rule="!has(self.annotations) || self.annotations.all(k, !k.startsWith('multigres.com/'))", message="annotations must not use multigres.com/ prefix (reserved for operator)"`
 * **External Admin Web Annotation Guard (`ExternalAdminWebConfig`):** Same rule as the gateway — reject annotations that use the `multigres.com/` prefix.
