@@ -71,6 +71,27 @@ type Spec struct {
 	IssuerName string
 }
 
+// ValidateTrustDomain reports whether trustDomain is a valid SPIFFE trust
+// domain name. It must be at most 255 characters of lowercase letters, digits,
+// ".", "-" and "_", so a scheme, path, port or uppercase letter is rejected.
+func ValidateTrustDomain(trustDomain string) error {
+	if trustDomain == "" {
+		return errors.New("trust domain is empty")
+	}
+	if len(trustDomain) > 255 {
+		return fmt.Errorf("trust domain is %d characters, at most 255 allowed", len(trustDomain))
+	}
+	for _, c := range trustDomain {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '-' && c != '_' {
+			return fmt.Errorf(
+				"trust domain %q has character %q; allowed are a-z, 0-9, '.', '-' and '_'",
+				trustDomain, c,
+			)
+		}
+	}
+	return nil
+}
+
 // SPIFFEURI returns spiffe://<trustDomain>/<path>, falling back to
 // DefaultTrustDomain when trustDomain is empty.
 func SPIFFEURI(trustDomain, path string) string {

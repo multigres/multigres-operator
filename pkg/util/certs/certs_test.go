@@ -65,6 +65,40 @@ func TestBuildDefaultsIssuer(t *testing.T) {
 	}
 }
 
+func TestValidateTrustDomain(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		trustDomain string
+		wantErr     bool
+	}{
+		"default":          {trustDomain: DefaultTrustDomain},
+		"all allowed":      {trustDomain: "prod_1.example-corp.org"},
+		"at the limit":     {trustDomain: strings.Repeat("a", 255)},
+		"empty":            {wantErr: true},
+		"too long":         {trustDomain: strings.Repeat("a", 256), wantErr: true},
+		"uppercase":        {trustDomain: "Example.org", wantErr: true},
+		"scheme":           {trustDomain: "spiffe://example.org", wantErr: true},
+		"path":             {trustDomain: "example.org/ns", wantErr: true},
+		"port":             {trustDomain: "example.org:8443", wantErr: true},
+		"space":            {trustDomain: "example org", wantErr: true},
+		"non-ascii letter": {trustDomain: "exämple.org", wantErr: true},
+		"percent encoding": {trustDomain: "example%2Eorg", wantErr: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateTrustDomain(tc.trustDomain)
+			if (err != nil) != tc.wantErr {
+				t.Errorf(
+					"ValidateTrustDomain(%q) error = %v, wantErr %v",
+					tc.trustDomain, err, tc.wantErr,
+				)
+			}
+		})
+	}
+}
+
 func TestTruncateCommonName(t *testing.T) {
 	short := strings.Repeat("a", MaxCommonNameBytes)
 	if got := TruncateCommonName(short); got != short {

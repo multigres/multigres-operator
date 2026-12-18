@@ -61,6 +61,7 @@ import (
 	cellcontroller "github.com/multigres/multigres-operator/pkg/resource-handler/controller/cell"
 	shardcontroller "github.com/multigres/multigres-operator/pkg/resource-handler/controller/shard"
 	toposervercontroller "github.com/multigres/multigres-operator/pkg/resource-handler/controller/toposerver"
+	"github.com/multigres/multigres-operator/pkg/util/certs"
 	multigreswebhook "github.com/multigres/multigres-operator/pkg/webhook"
 
 	gencert "github.com/multigres/multigres-operator/pkg/cert"
@@ -216,6 +217,16 @@ func main() {
 			"acknowledgedRevision names the new set's revision.",
 	)
 
+	var trustDomain string
+	flag.StringVar(
+		&trustDomain,
+		"trust-domain",
+		certs.DefaultTrustDomain,
+		"SPIFFE trust domain used in the URI SANs of the topology client "+
+			"certificates (spiffe://<trust-domain>/...). Issuer gates match on it. "+
+			"Changing it reissues those certificates.",
+	)
+
 	// Webhook Flag Configuration
 	flag.IntVar(&webhookPort, "webhook-port", 9443, " The port that the webhook server serves at.")
 	flag.BoolVar(&webhookEnabled, "webhook-enable", true, "Enable the admission webhook server")
@@ -261,6 +272,10 @@ func main() {
 			"running out-of-cluster; defaulting unset POD_NAMESPACE/POD_SERVICE_ACCOUNT",
 			"namespace", defaultNS, "serviceAccount", defaultSA,
 		)
+	}
+	if err := certs.ValidateTrustDomain(trustDomain); err != nil {
+		setupLog.Error(err, "invalid --trust-domain")
+		os.Exit(1)
 	}
 	if err := laptopModeStartupError(
 		laptopNS,
@@ -562,6 +577,7 @@ func main() {
 		DefaultPostgresProxyTrustedCIDRs: defaultPostgresProxyTrustedCIDRs,
 		Gate:                             gate,
 		DialContext:                      laptopDial,
+		TrustDomain:                      trustDomain,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "MultigresCluster")
 		os.Exit(1)
