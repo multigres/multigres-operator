@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,9 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/ownership"
 )
 
 const operatorEtcdUsername = "multigres-operator"
@@ -21,6 +25,8 @@ const (
 	// authIdentityTimeout bounds the etcd calls for one identity, so a slow
 	// identity cannot consume the time of those after it.
 	authIdentityTimeout = 10 * time.Second
+	// authPassTimeout bounds the whole pass, including the etcd connection.
+	authPassTimeout = 5 * time.Minute
 	// maxReportedFailures caps the failures named in a condition message.
 	maxReportedFailures = 3
 )
@@ -81,6 +87,129 @@ type etcdIdentityGrant struct {
 	Clusters []client.ObjectKey
 }
 
+func (g etcdIdentityGrant) clusterNames() string {
+	names := make([]string, 0, len(g.Clusters))
+	for _, cluster := range g.Clusters {
+		names = append(names, cluster.String())
+	}
+	return strings.Join(names, ",")
+}
+
+// reconcileEtcdIdentities records desired identities in status, makes etcd
+// users and roles match them, removes tracked identities no longer desired, and
+// enables auth. Frozen identities stay tracked and untouched in etcd. Once auth
+// is active a failing identity no longer stops the others; the failures come
+// back as an *identityFailuresError after bookkeeping.
+func (r *TopoServerReconciler) reconcileEtcdIdentities(
+	ctx context.Context,
+	ts *multigresv1alpha1.TopoServer,
+	desired []etcdIdentityGrant,
+	frozen []string,
+	auth etcdAuthClient,
+	status *clientv3.AuthStatusResponse,
+) error {
+	previous := slices.DeleteFunc(
+		slices.Clone(ts.Status.AuthIdentities),
+		func(identity string) bool { return slices.Contains(frozen, identity) },
+	)
+	current := make([]string, 0, len(desired))
+	priorClusters := ts.Status.AuthIdentityClusters
+	clusters := maps.Clone(priorClusters)
+	if clusters == nil {
+		clusters = map[string]string{}
+	}
+	for _, grant := range desired {
+		current = append(current, grant.Name)
+		names := grant.clusterNames()
+		prior := priorClusters[grant.Name]
+		if prior == "" && slices.Contains(previous, grant.Name) {
+			continue
+		}
+		if prior != "" && prior != names {
+			// A failed pass may still leave ranges belonging to earlier contributors.
+			combined := append(strings.Split(prior, ","), strings.Split(names, ",")...)
+			slices.Sort(combined)
+			names = strings.Join(slices.Compact(combined), ",")
+		}
+		clusters[grant.Name] = names
+	}
+	slices.Sort(current)
+	tracked := slices.Concat(previous, current, frozen)
+	slices.Sort(tracked)
+	tracked = slices.Compact(tracked)
+	if err := r.saveAuthIdentities(ctx, ts, tracked, clusters); err != nil {
+		return err
+	}
+	result, err := reconcileEtcdAuth(ctx, auth, desired, previous, authPassOptions{
+		continueOnError: ts.Status.AuthEnabled,
+		identityTimeout: authIdentityTimeout,
+		status:          status,
+		beforeEnable: func(ctx context.Context) error {
+			return r.saveAuthActivation(ctx, ts, false, etcdAuthClusterID(status))
+		},
+		confirmRangeRemoval: func(ctx context.Context, grant etcdIdentityGrant) error {
+			recorded := priorClusters[grant.Name]
+			if recorded == "" && slices.Contains(previous, grant.Name) {
+				return fmt.Errorf(
+					"cannot confirm range removal for %q: identity has no recorded cluster",
+					grant.Name,
+				)
+			}
+			return r.confirmRangeRemoval(ctx, ts, grant, recorded)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	remaining := slices.Concat(current, result.undeleted, frozen)
+	slices.Sort(remaining)
+	remaining = slices.Compact(remaining)
+	for _, grant := range desired {
+		if _, failed := result.failed[grant.Name]; !failed {
+			clusters[grant.Name] = grant.clusterNames()
+		}
+	}
+	for identity := range clusters {
+		if !slices.Contains(remaining, identity) {
+			delete(clusters, identity)
+		}
+	}
+	if err := r.saveAuthIdentities(ctx, ts, remaining, clusters); err != nil {
+		return err
+	}
+	if len(result.failed) > 0 {
+		return &identityFailuresError{
+			total:  len(desired) + len(result.undeleted),
+			failed: result.failed,
+		}
+	}
+	return nil
+}
+
+func (r *TopoServerReconciler) saveAuthActivation(
+	ctx context.Context,
+	ts *multigresv1alpha1.TopoServer,
+	enabled bool,
+	bootstrapClusterID string,
+) error {
+	if ts.Status.AuthEnabled == enabled && ts.Status.AuthBootstrapClusterID == bootstrapClusterID {
+		return nil
+	}
+	patch := ts.DeepCopy()
+	patch.Status.AuthEnabled = enabled
+	patch.Status.AuthBootstrapClusterID = bootstrapClusterID
+	if err := r.Status().Patch(
+		ctx, patch, client.MergeFromWithOptions(ts, client.MergeFromWithOptimisticLock{}),
+		client.FieldOwner(ownership.ManagerTopoServer),
+	); err != nil {
+		return fmt.Errorf("recording etcd activation state: %w", err)
+	}
+	ts.ResourceVersion = patch.ResourceVersion
+	ts.Status.AuthEnabled = enabled
+	ts.Status.AuthBootstrapClusterID = bootstrapClusterID
+	return nil
+}
+
 // identityFailuresError reports identities left unreconciled in an
 // already-activated server.
 type identityFailuresError struct {
@@ -108,6 +237,37 @@ func cappedList(parts []string, separator string) string {
 		list += fmt.Sprintf(" (and %d more)", more)
 	}
 	return list
+}
+
+func (r *TopoServerReconciler) saveAuthIdentities(
+	ctx context.Context,
+	ts *multigresv1alpha1.TopoServer,
+	identities []string,
+	clusters map[string]string,
+) error {
+	if len(clusters) == 0 {
+		clusters = nil
+	}
+	if slices.Equal(ts.Status.AuthIdentities, identities) &&
+		maps.Equal(ts.Status.AuthIdentityClusters, clusters) {
+		return nil
+	}
+	before := ts.DeepCopy()
+	patch := ts.DeepCopy()
+	patch.Status.AuthIdentities = slices.Clone(identities)
+	patch.Status.AuthIdentityClusters = maps.Clone(clusters)
+	if err := r.Status().Patch(
+		ctx,
+		patch,
+		client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}),
+		client.FieldOwner(ownership.ManagerTopoServer),
+	); err != nil {
+		return fmt.Errorf("recording managed etcd identities: %w", err)
+	}
+	ts.ResourceVersion = patch.ResourceVersion
+	ts.Status.AuthIdentities = slices.Clone(identities)
+	ts.Status.AuthIdentityClusters = maps.Clone(clusters)
+	return nil
 }
 
 // authPassOptions tunes one reconcileEtcdAuth pass.
@@ -310,6 +470,13 @@ func readEtcdAuthStatus(
 		return nil, fmt.Errorf("reading etcd auth status: %w", err)
 	}
 	return status, nil
+}
+
+func etcdAuthClusterID(status *clientv3.AuthStatusResponse) string {
+	if status.Header == nil || status.Header.ClusterId == 0 {
+		return ""
+	}
+	return strconv.FormatUint(status.Header.ClusterId, 16)
 }
 
 func deleteEtcdIdentity(ctx context.Context, c etcdAuthClient, identity string) error {
