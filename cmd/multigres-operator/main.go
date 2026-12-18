@@ -52,6 +52,7 @@ import (
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	backupcontroller "github.com/multigres/multigres-operator/pkg/backup-handler/controller/multigresbackup"
+	backupschedulecontroller "github.com/multigres/multigres-operator/pkg/backup-handler/controller/multigresbackupschedule"
 	"github.com/multigres/multigres-operator/pkg/backup-handler/multiadmin"
 	"github.com/multigres/multigres-operator/pkg/cacheopts"
 	multigresclustercontroller "github.com/multigres/multigres-operator/pkg/cluster-handler/controller/multigrescluster"
@@ -629,6 +630,16 @@ func main() {
 		Gate:       gate,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "MultigresBackup")
+		os.Exit(1)
+	}
+
+	if err = (&backupschedulecontroller.Reconciler{
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
+		Recorder: mgr.GetEventRecorderFor("multigresbackupschedule-controller"),
+		Gate:     gate,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "MultigresBackupSchedule")
 		os.Exit(1)
 	}
 
