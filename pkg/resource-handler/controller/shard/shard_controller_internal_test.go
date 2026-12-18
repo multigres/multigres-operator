@@ -15,10 +15,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -5790,6 +5792,314 @@ func TestExpandPVCIfNeeded(t *testing.T) {
 				t.Errorf("unexpected events %v", events)
 			case tc.event != "" && !containsEventWithReason(events, tc.event):
 				t.Errorf("events %v, want one with reason %s", events, tc.event)
+			}
+		})
+	}
+}
+
+func TestReconcilePoolDataPVC_VolumeAttributesClass(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	_ = multigresv1alpha1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	_ = storagev1.AddToScheme(scheme)
+
+	shard := &multigresv1alpha1.Shard{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-shard",
+			Namespace: "default",
+			Labels:    map[string]string{metadata.LabelMultigresCluster: "test-cluster"},
+		},
+	}
+	classes := []client.Object{
+		&storagev1.StorageClass{
+			ObjectMeta:           metav1.ObjectMeta{Name: "expandable"},
+			Provisioner:          "test",
+			AllowVolumeExpansion: ptr.To(true),
+		},
+		&storagev1.StorageClass{
+			ObjectMeta:  metav1.ObjectMeta{Name: "fixed"},
+			Provisioner: "test",
+		},
+	}
+
+	const initialSize = "10Gi"
+	sizeOrDefault := func(size string) string {
+		if size == "" {
+			return initialSize
+		}
+		return size
+	}
+
+	// Unlike size expansion, a class change needs no StorageClass support, no
+	// StorageClass at all, and no bound PVC.
+	tests := map[string]struct {
+		storageClass string
+		phase        corev1.PersistentVolumeClaimPhase
+		currentClass *string
+		specClass    string
+		specSize     string
+		wantClass    *string
+		wantSize     string
+	}{
+		"sets the class on a PVC without one": {
+			storageClass: "expandable", phase: corev1.ClaimBound,
+			specClass: "b", wantClass: ptr.To("b"),
+		},
+		"changes the class": {
+			storageClass: "expandable", phase: corev1.ClaimBound,
+			currentClass: ptr.To("a"), specClass: "b", wantClass: ptr.To("b"),
+		},
+		"changes the class when the StorageClass does not allow expansion": {
+			storageClass: "fixed", phase: corev1.ClaimBound,
+			currentClass: ptr.To("a"), specClass: "b", wantClass: ptr.To("b"),
+		},
+		"changes the class when the PVC has no StorageClass": {
+			phase:        corev1.ClaimBound,
+			currentClass: ptr.To("a"), specClass: "b", wantClass: ptr.To("b"),
+		},
+		"changes the class when the PVC is not bound": {
+			storageClass: "expandable", phase: corev1.ClaimPending,
+			currentClass: ptr.To("a"), specClass: "b", wantClass: ptr.To("b"),
+		},
+		"keeps a matching class": {
+			storageClass: "expandable", phase: corev1.ClaimBound,
+			currentClass: ptr.To("b"), specClass: "b", wantClass: ptr.To("b"),
+		},
+		"leaves an existing class when the spec is empty": {
+			storageClass: "expandable", phase: corev1.ClaimBound,
+			currentClass: ptr.To("a"), specClass: "", wantClass: ptr.To("a"),
+		},
+		"leaves a nil class when the spec is empty": {
+			storageClass: "expandable", phase: corev1.ClaimBound,
+			specClass: "", wantClass: nil,
+		},
+		"still expands the size in the same call": {
+			storageClass: "expandable", phase: corev1.ClaimBound,
+			currentClass: ptr.To("a"), specClass: "b", specSize: "20Gi",
+			wantClass: ptr.To("b"), wantSize: "20Gi",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pvc := &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "data-pvc", Namespace: "default"},
+				Spec: corev1.PersistentVolumeClaimSpec{
+					Resources: corev1.VolumeResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceStorage: resource.MustParse(initialSize),
+						},
+					},
+					VolumeAttributesClassName: tc.currentClass,
+				},
+				Status: corev1.PersistentVolumeClaimStatus{Phase: tc.phase},
+			}
+			if tc.storageClass != "" {
+				pvc.Spec.StorageClassName = ptr.To(tc.storageClass)
+			}
+			c := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(append([]client.Object{shard.DeepCopy(), pvc}, classes...)...).
+				Build()
+			r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+
+			poolSpec := multigresv1alpha1.PoolSpec{
+				Storage: multigresv1alpha1.StorageSpec{
+					Size:                  sizeOrDefault(tc.specSize),
+					VolumeAttributesClass: tc.specClass,
+				},
+			}
+			if err := r.reconcilePoolDataPVC(t.Context(), shard, pvc, poolSpec); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			got := &corev1.PersistentVolumeClaim{}
+			if err := c.Get(t.Context(), client.ObjectKeyFromObject(pvc), got); err != nil {
+				t.Fatal(err)
+			}
+			if !ptr.Equal(got.Spec.VolumeAttributesClassName, tc.wantClass) {
+				t.Errorf(
+					"volumeAttributesClassName = %v, want %v",
+					ptr.Deref(got.Spec.VolumeAttributesClassName, "<nil>"),
+					ptr.Deref(tc.wantClass, "<nil>"),
+				)
+			}
+			wantSize := sizeOrDefault(tc.wantSize)
+			gotSize := got.Spec.Resources.Requests[corev1.ResourceStorage]
+			if gotSize.Cmp(resource.MustParse(wantSize)) != 0 {
+				t.Errorf("request = %s, want %s", gotSize.String(), wantSize)
+			}
+		})
+	}
+}
+
+// volumeAttributesClassFixture is a data PVC and the reconciler wired to a fake
+// client whose Patch is replaced by patchFunc, when given.
+func volumeAttributesClassFixture(
+	t *testing.T,
+	patchFunc func(
+		ctx context.Context, c client.WithWatch, obj client.Object,
+		patch client.Patch, opts ...client.PatchOption,
+	) error,
+) (*ShardReconciler, *multigresv1alpha1.Shard, *corev1.PersistentVolumeClaim, *record.FakeRecorder, client.Client) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	_ = multigresv1alpha1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	_ = storagev1.AddToScheme(scheme)
+
+	shard := &multigresv1alpha1.Shard{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-shard", Namespace: "default"},
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "data-pvc", Namespace: "default", UID: "pvc-uid",
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("10Gi"),
+				},
+			},
+		},
+	}
+	funcs := interceptor.Funcs{}
+	if patchFunc != nil {
+		funcs.Patch = patchFunc
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(shard.DeepCopy(), pvc.DeepCopy()).
+		WithInterceptorFuncs(funcs).
+		Build()
+	recorder := record.NewFakeRecorder(10)
+	return &ShardReconciler{Client: c, Scheme: scheme, Recorder: recorder}, shard, pvc, recorder, c
+}
+
+func TestReconcilePoolDataPVC_VolumeAttributesClass_UnsetSendsNoPatch(t *testing.T) {
+	t.Parallel()
+
+	patches := 0
+	r, shard, pvc, recorder, c := volumeAttributesClassFixture(t,
+		func(ctx context.Context, c client.WithWatch, obj client.Object,
+			patch client.Patch, opts ...client.PatchOption,
+		) error {
+			patches++
+			return c.Patch(ctx, obj, patch, opts...)
+		})
+
+	poolSpec := multigresv1alpha1.PoolSpec{Storage: multigresv1alpha1.StorageSpec{Size: "10Gi"}}
+	if err := r.reconcilePoolDataPVC(t.Context(), shard, pvc, poolSpec); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if patches != 0 {
+		t.Errorf("patch calls = %d, want 0", patches)
+	}
+	if events := drainEvents(recorder); len(events) != 0 {
+		t.Errorf("unexpected events %v", events)
+	}
+	got := &corev1.PersistentVolumeClaim{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(pvc), got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.VolumeAttributesClassName != nil {
+		t.Errorf("volumeAttributesClassName = %q, want nil", *got.Spec.VolumeAttributesClassName)
+	}
+}
+
+// An API server without the VolumeAttributesClass feature drops the field from
+// the patch.
+func TestReconcilePoolDataPVC_VolumeAttributesClass_DroppedByServer(t *testing.T) {
+	t.Parallel()
+
+	patches := 0
+	r, shard, pvc, recorder, _ := volumeAttributesClassFixture(t,
+		func(ctx context.Context, c client.WithWatch, obj client.Object,
+			patch client.Patch, opts ...client.PatchOption,
+		) error {
+			patches++
+			if err := c.Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			pvcObj := obj.(*corev1.PersistentVolumeClaim)
+			pvcObj.Spec.VolumeAttributesClassName = nil
+			return c.Update(ctx, pvcObj)
+		})
+
+	poolSpec := multigresv1alpha1.PoolSpec{
+		Storage: multigresv1alpha1.StorageSpec{Size: "10Gi", VolumeAttributesClass: "io-tier"},
+	}
+	for call := 1; call <= 2; call++ {
+		if err := r.reconcilePoolDataPVC(t.Context(), shard, pvc, poolSpec); err != nil {
+			t.Fatalf("call %d: unexpected error: %v", call, err)
+		}
+		if events := drainEvents(recorder); len(events) != 0 {
+			t.Errorf("call %d: unexpected events %v", call, events)
+		}
+	}
+
+	if patches != 2 {
+		t.Errorf("patch calls = %d, want 2 (re-sent so it heals after an upgrade)", patches)
+	}
+	if _, warned := r.droppedVolumeAttributesClassWarned.Load(pvc.UID); !warned {
+		t.Error("expected the dropped field to be recorded once for the PVC")
+	}
+}
+
+func TestReconcilePoolDataPVC_VolumeAttributesClass_PatchErrors(t *testing.T) {
+	t.Parallel()
+
+	gr := schema.GroupResource{Resource: "persistentvolumeclaims"}
+	tests := map[string]struct {
+		err       error
+		wantErr   bool
+		wantEvent string
+	}{
+		"invalid does not wedge reconcile": {
+			err: errors.NewInvalid(
+				schema.GroupKind{Kind: "PersistentVolumeClaim"}, "data-pvc", nil),
+			wantEvent: "ModifyPVCFailed",
+		},
+		"bad request does not wedge reconcile": {
+			err:       errors.NewBadRequest("unknown field"),
+			wantEvent: "ModifyPVCFailed",
+		},
+		"conflict is returned": {
+			err:       errors.NewConflict(gr, "data-pvc", fmt.Errorf("stale")),
+			wantErr:   true,
+			wantEvent: "ModifyPVCFailed",
+		},
+		"generic error is returned": {
+			err:       fmt.Errorf("timeout"),
+			wantErr:   true,
+			wantEvent: "ModifyPVCFailed",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			r, shard, pvc, recorder, _ := volumeAttributesClassFixture(t,
+				func(context.Context, client.WithWatch, client.Object,
+					client.Patch, ...client.PatchOption,
+				) error {
+					return tc.err
+				})
+			poolSpec := multigresv1alpha1.PoolSpec{
+				Storage: multigresv1alpha1.StorageSpec{
+					Size: "10Gi", VolumeAttributesClass: "io-tier",
+				},
+			}
+
+			err := r.reconcilePoolDataPVC(t.Context(), shard, pvc, poolSpec)
+
+			if (err != nil) != tc.wantErr {
+				t.Errorf("error = %v, wantErr %v", err, tc.wantErr)
+			}
+			events := drainEvents(recorder)
+			if len(events) != 1 || !strings.Contains(events[0], "Warning") ||
+				!strings.Contains(events[0], tc.wantEvent) {
+				t.Errorf("events %v, want one Warning %s", events, tc.wantEvent)
 			}
 		})
 	}
