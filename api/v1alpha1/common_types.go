@@ -535,6 +535,10 @@ func TopoServerCertSecretName(toposerverName string) string {
 	return TopoServerCertName(toposerverName)
 }
 
+// DefaultIssuerName is the cert-manager ClusterIssuer used when a caller does
+// not name one.
+const DefaultIssuerName = "supabase-issuer"
+
 // TopoClientCertName returns the cert-manager Certificate name for the client
 // credential a Multigres cluster presents to its topology server.
 func TopoClientCertName(clusterName string) string {
