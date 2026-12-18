@@ -13,6 +13,7 @@ import (
 	"go.etcd.io/etcd/api/v3/authpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
@@ -144,6 +145,9 @@ func (r *TopoServerReconciler) reconcileEtcdIdentities(
 		continueOnError: ts.Status.AuthEnabled,
 		identityTimeout: authIdentityTimeout,
 		status:          status,
+		verified:        r.authVerified,
+		server:          client.ObjectKeyFromObject(ts),
+		uid:             ts.UID,
 		beforeEnable: func(ctx context.Context) error {
 			return r.saveAuthActivation(ctx, ts, false, etcdAuthClusterID(status))
 		},
@@ -278,8 +282,13 @@ type authPassOptions struct {
 	// identityTimeout bounds the etcd calls for each identity, and separately
 	// each bootstrap step (the status read, the user list and each reset
 	// delete). Zero means none.
-	identityTimeout     time.Duration
-	status              *clientv3.AuthStatusResponse
+	identityTimeout time.Duration
+	status          *clientv3.AuthStatusResponse
+	// verified lets the pass skip identities it already reconciled with the
+	// same grant. Nil disables skipping.
+	verified            *authVerifyCache
+	server              types.NamespacedName
+	uid                 types.UID
 	beforeEnable        func(context.Context) error
 	confirmRangeRemoval func(context.Context, etcdIdentityGrant) error
 }
@@ -341,9 +350,18 @@ func reconcileEtcdAuth(
 	for _, grant := range desired {
 		desiredNames[grant.Name] = true
 	}
+	var clusterID uint64
+	if status.Header != nil {
+		clusterID = status.Header.ClusterId
+	}
+	opts.verified.sync(opts.server, opts.uid, clusterID, status.Enabled, desiredNames)
 	for _, grant := range desired {
 		if ctx.Err() != nil {
 			return result, context.Cause(ctx)
+		}
+		fingerprint := grant.fingerprint()
+		if opts.verified.applied(opts.uid, grant.Name, fingerprint) {
+			continue
 		}
 		if err := opts.run(ctx, func(ctx context.Context) error {
 			existing, err := ensureEtcdRole(ctx, c, grant.Name)
@@ -361,12 +379,14 @@ func reconcileEtcdAuth(
 			}
 			return ensureEtcdUserRole(ctx, c, grant.Name, grant.Name, true)
 		}); err != nil {
+			opts.verified.forget(opts.uid, grant.Name)
 			if !tolerate {
 				return result, err
 			}
 			result.failed[grant.Name] = err
 			continue
 		}
+		opts.verified.record(opts.uid, grant.Name, fingerprint)
 	}
 	for _, identity := range previous {
 		if identity == "" || identity == "root" || identity == operatorEtcdUsername ||

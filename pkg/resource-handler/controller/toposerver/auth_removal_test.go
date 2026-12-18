@@ -43,6 +43,75 @@ func TestTopologyAuthKeepsRangeOfClusterTheCacheMisses(t *testing.T) {
 	require.Equal(t, "projects/cluster,projects/second", ts.Status.AuthIdentityClusters[identity])
 }
 
+func TestTopologyAuthConfirmsRangeRemovalForRemainingCluster(t *testing.T) {
+	for _, scenario := range []string{
+		"previously verified", "after restart", "owner without label", "owner with stale label",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			r, ts, cluster, auth := authReconcileFixture(t)
+			r.authVerified = &authVerifyCache{}
+			auth.clusterID = 7
+			cell := &api.Cell{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "zone", Namespace: cluster.Namespace,
+					Labels: map[string]string{metadata.LabelMultigresCluster: cluster.Name},
+				},
+				Spec: api.CellSpec{
+					Name: "zone",
+					TopoServer: &api.LocalTopoServerSpec{External: &api.ExternalTopoServerSpec{
+						Endpoints: []api.EndpointUrl{"https://shared.stores:2379"},
+						RootPath:  "/multigres/project/zone",
+					}},
+				},
+			}
+			switch scenario {
+			case "owner without label":
+				cell.OwnerReferences = controllerRef("MultigresCluster", cluster)
+				cell.Labels = nil
+			case "owner with stale label":
+				cell.OwnerReferences = controllerRef("MultigresCluster", cluster)
+				cell.Labels[metadata.LabelMultigresCluster] = "different-cluster"
+			}
+			require.NoError(t, r.Create(ctx, cell))
+			ready, err := r.reconcileTopologyAuth(ctx, ts, authListener{})
+			require.NoError(t, err)
+			require.True(t, ready)
+			const identity = "/multigres/project"
+			const global = "/multigres/project/global/"
+			require.ElementsMatch(
+				t,
+				[]string{global, "/multigres/project/zone/"},
+				rolePermissionKeys(auth, identity),
+			)
+
+			authoritative := authConfirmationReader(t, r, cluster.DeepCopy(), cell.DeepCopy())
+			r.APIReader = authoritative
+			if scenario == "after restart" {
+				r.authVerified = &authVerifyCache{}
+			}
+			require.NoError(t, r.Delete(ctx, cell))
+			auth.mutations = nil
+			ready, err = r.reconcileTopologyAuth(ctx, ts, authListener{})
+			require.ErrorContains(t, err, "cannot confirm range removal")
+			require.False(t, ready)
+			require.Empty(t, auth.mutations)
+			require.ElementsMatch(
+				t,
+				[]string{global, "/multigres/project/zone/"},
+				rolePermissionKeys(auth, identity),
+			)
+			require.Equal(t, "projects/cluster", ts.Status.AuthIdentityClusters[identity])
+
+			require.NoError(t, authoritative.Delete(ctx, cell))
+			ready, err = r.reconcileTopologyAuth(ctx, ts, authListener{})
+			require.NoError(t, err)
+			require.True(t, ready)
+			require.Equal(t, []string{global}, rolePermissionKeys(auth, identity))
+		})
+	}
+}
+
 func TestTopologyAuthDoesNotBackfillIncompleteClusterRecord(t *testing.T) {
 	ctx := t.Context()
 	r, ts, cluster, auth := authReconcileFixture(t)
