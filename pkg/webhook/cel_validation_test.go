@@ -270,6 +270,59 @@ func TestCEL_MultigresCluster(t *testing.T) {
 	}
 }
 
+func TestReservedInactivityTimeoutAdmission(t *testing.T) {
+	t.Parallel()
+
+	const field = "reservedInactivityTimeout"
+	const rangeError = field + " must be between 1s and 168h inclusive"
+	tests := []struct {
+		name      string
+		timeout   string
+		wantError string
+	}{
+		{name: "omitted"},
+		{name: "minimum", timeout: "1s"},
+		{name: "maximum", timeout: "168h"},
+		{name: "below minimum", timeout: "999999999ns", wantError: rangeError},
+		{name: "above maximum", timeout: "168h1ns", wantError: rangeError},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &unstructured.Unstructured{Object: map[string]any{
+				"spec": map[string]any{
+					"cells": []any{map[string]any{"name": "zone-a", "zoneId": "use1-az1"}},
+				},
+			}}
+			cluster.SetGroupVersionKind(multigresv1alpha1.GroupVersion.WithKind("MultigresCluster"))
+			cluster.SetName("cel-reserved-timeout")
+			cluster.SetNamespace(testNamespace)
+			setTestObjectPostgresPasswordSecretRef(cluster)
+			if tc.timeout != "" {
+				if err := unstructured.SetNestedField(cluster.Object, tc.timeout, "spec", field); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := k8sClient.Create(ctx, cluster, client.DryRunAll)
+			if tc.wantError != "" {
+				if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("expected CRD validation error containing %q, got %v", tc.wantError, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("expected timeout to be admitted: %v", err)
+			}
+			if tc.timeout == "" {
+				_, found, err := unstructured.NestedFieldNoCopy(cluster.Object, "spec", field)
+				if err != nil || found {
+					t.Fatalf("expected %s to stay unset after admission, found=%t, err=%v", field, found, err)
+				}
+			}
+		})
+	}
+}
+
 func TestPostgresProxyTLSOffloadAdmission(t *testing.T) {
 	t.Parallel()
 

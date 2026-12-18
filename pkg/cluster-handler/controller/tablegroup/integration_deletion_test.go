@@ -12,9 +12,11 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -344,6 +346,21 @@ func TestTableGroup_OverdueOrphanShardBlocksDeletion(t *testing.T) {
 	setTestShardPostgresPasswordSecretRef(orphan)
 	if err := k8sClient.Create(ctx, orphan); err != nil {
 		t.Fatal(err)
+	}
+
+	// A Shard linked only by labels cannot enqueue an owning TableGroup.
+	// Make sure the first reconcile can see it in the cache.
+	if err := wait.PollUntilContextTimeout(
+		ctx, 50*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+			var observed multigresv1alpha1.Shard
+			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(orphan), &observed)
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return err == nil, err
+		},
+	); err != nil {
+		t.Fatalf("Shard informer did not observe %s: %v", orphan.Name, err)
 	}
 
 	tg := &multigresv1alpha1.TableGroup{

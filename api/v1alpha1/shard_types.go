@@ -207,6 +207,12 @@ type ShardSpec struct {
 	// +optional
 	LogLevels ComponentLogLevels `json:"logLevels,omitempty"`
 
+	// ReservedInactivityTimeout is multipooler's
+	// --connpool-user-reserved-inactivity-timeout.
+	// Inherited from MultigresCluster.Spec.ReservedInactivityTimeout.
+	// +optional
+	ReservedInactivityTimeout *metav1.Duration `json:"reservedInactivityTimeout,omitempty"`
+
 	// Backup is the fully resolved backup configuration for this shard.
 	// Inherited from MultigresCluster.Spec.Backup by the resolver.
 	// +optional

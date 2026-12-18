@@ -632,6 +632,12 @@ spec:
                     - Delete
                     type: string
                 type: object
+              reservedInactivityTimeout:
+                description: |-
+                  ReservedInactivityTimeout is multipooler's
+                  --connpool-user-reserved-inactivity-timeout.
+                  Inherited from MultigresCluster.Spec.ReservedInactivityTimeout.
+                type: string
               shards:
                 description: Shards is the list of FULLY RESOLVED shard specifications.
                 items:

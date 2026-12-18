@@ -102,6 +102,18 @@ type MultigresClusterSpec struct {
 	// +optional
 	LogLevels ComponentLogLevels `json:"logLevels,omitempty"`
 
+	// ReservedInactivityTimeout sets multipooler's
+	// --connpool-user-reserved-inactivity-timeout. Multipooler can close a
+	// reserved connection that goes this long without a new client statement,
+	// both inside and outside transactions, even while a statement is running.
+	// Accepted values range from 1s through 168h (7 days), inclusive.
+	// When unset, the operator passes 24h when building the pod.
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s') && duration(self) <= duration('168h')",message="reservedInactivityTimeout must be between 1s and 168h inclusive"
+	ReservedInactivityTimeout *metav1.Duration `json:"reservedInactivityTimeout,omitempty"`
+
 	// TemplateDefaults defines the default templates to use for components
 	// that do not have explicit specs.
 	// +optional

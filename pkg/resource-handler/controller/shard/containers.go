@@ -3,6 +3,7 @@ package shard
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -360,6 +361,17 @@ func multipoolerClientTLSArgs(shard *multigresv1alpha1.Shard) []string {
 	}
 }
 
+// defaultReservedInactivityTimeout replaces multipooler's 30s default, which
+// kills reserved connections while a statement is still running.
+const defaultReservedInactivityTimeout = 24 * time.Hour
+
+func reservedInactivityTimeout(shard *multigresv1alpha1.Shard) time.Duration {
+	if d := shard.Spec.ReservedInactivityTimeout; d != nil {
+		return d.Duration
+	}
+	return defaultReservedInactivityTimeout
+}
+
 func buildShardTLSVolume(shard *multigresv1alpha1.Shard, component string) corev1.Volume {
 	defaultMode := int32(0o444)
 	return corev1.Volume{
@@ -637,6 +649,7 @@ func buildMultipoolerContainer(
 		// rejects pings sent with no active RPC stream, and tears down the connection
 		// after a few strikes
 		"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+		"--connpool-user-reserved-inactivity-timeout=" + reservedInactivityTimeout(shard).String(),
 	}
 
 	// A dynamic tablegroup's poolers register with its catalog id, which is
@@ -811,6 +824,7 @@ func buildLiteContainer(
 		"--log-level=" + string(shard.Spec.LogLevels.Multipooler),
 		// See buildMultipoolerContainer.
 		"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+		"--connpool-user-reserved-inactivity-timeout=" + reservedInactivityTimeout(shard).String(),
 	}
 
 	if cv := shard.Spec.GatewayClusterViews; cv != nil && ptr.Deref(cv.Enabled, false) {

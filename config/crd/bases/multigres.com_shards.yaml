@@ -3002,6 +3002,12 @@ spec:
                   It is automatically populated by the cluster-handler based on the sum of ReplicasPerCell.
                 format: int32
                 type: integer
+              reservedInactivityTimeout:
+                description: |-
+                  ReservedInactivityTimeout is multipooler's
+                  --connpool-user-reserved-inactivity-timeout.
+                  Inherited from MultigresCluster.Spec.ReservedInactivityTimeout.
+                type: string
               shardName:
                 description: ShardName is the specific identifier for this shard (e.g.
                   "0").
