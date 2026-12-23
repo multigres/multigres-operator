@@ -623,6 +623,7 @@ func main() {
 
 	if err = (&backupcontroller.Reconciler{
 		Client:     mgr.GetClient(),
+		APIReader:  mgr.GetAPIReader(),
 		Scheme:     mgr.GetScheme(),
 		Recorder:   mgr.GetEventRecorderFor("multigresbackup-controller"),
 		Multiadmin: multiadminClients,
