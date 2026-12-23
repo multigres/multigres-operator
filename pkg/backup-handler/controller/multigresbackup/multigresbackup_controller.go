@@ -51,6 +51,7 @@ const (
 // Succeeded/Failed.
 type Reconciler struct {
 	client.Client
+	APIReader  client.Reader
 	Scheme     *runtime.Scheme
 	Recorder   record.EventRecorder
 	Multiadmin multiadmin.Factory
@@ -182,29 +183,24 @@ func (r *Reconciler) reconcilePending(
 	backup *multigresv1alpha1.MultigresBackup,
 	cluster *multigresv1alpha1.MultigresCluster,
 ) (ctrl.Result, error) {
-	others, err := backuphandler.ListShardBackups(ctx, r.Client, backup.Namespace,
-		backup.Spec.ClusterRef.Name, string(backup.Spec.Database),
-		string(backup.Spec.TableGroup), string(backup.Spec.Shard))
+	blocker, err := r.blockedBy(ctx, r.Client, backup)
+	if err == nil && blocker == nil && r.APIReader != nil {
+		// first in line according to the cache: confirm against the API
+		// server, so an attempt created or triggered moments ago is not missed.
+		blocker, err = r.blockedBy(ctx, r.APIReader, backup)
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	for i := range others {
-		other := &others[i]
-		if other.UID == backup.UID || other.Status.Phase.Finished() {
-			continue
-		}
-		inFlight := other.Status.Phase == multigresv1alpha1.BackupPhaseTriggering ||
-			other.Status.Phase == multigresv1alpha1.BackupPhaseRunning
-		if inFlight || backuphandler.QueuedBefore(other, backup) {
-			msg := fmt.Sprintf("waiting for %s", other.Name)
-			if backup.Status.Message != msg {
-				backup.Status.Message = msg
-				if err := r.Status().Update(ctx, backup); err != nil {
-					return ctrl.Result{}, err
-				}
+	if blocker != nil {
+		msg := fmt.Sprintf("waiting for %s", blocker.Name)
+		if backup.Status.Message != msg {
+			backup.Status.Message = msg
+			if err := r.Status().Update(ctx, backup); err != nil {
+				return ctrl.Result{}, err
 			}
-			return ctrl.Result{RequeueAfter: PendingRequeue}, nil
 		}
+		return ctrl.Result{RequeueAfter: PendingRequeue}, nil
 	}
 
 	// save Triggering before the RPC. The optimistic-concurrency check on this
@@ -219,6 +215,33 @@ func (r *Reconciler) reconcilePending(
 	backuphandler.PendingDuration.Observe(now.Sub(backup.CreationTimestamp.Time).Seconds())
 
 	return r.trigger(ctx, backup, cluster)
+}
+
+// blockedBy returns the attempt this one must wait for: one that is in
+// flight on the shard, or one ahead of it in the shard's queue.
+func (r *Reconciler) blockedBy(
+	ctx context.Context,
+	reader client.Reader,
+	backup *multigresv1alpha1.MultigresBackup,
+) (*multigresv1alpha1.MultigresBackup, error) {
+	others, err := backuphandler.ListShardBackups(ctx, reader, backup.Namespace,
+		backup.Spec.ClusterRef.Name, string(backup.Spec.Database),
+		string(backup.Spec.TableGroup), string(backup.Spec.Shard))
+	if err != nil {
+		return nil, err
+	}
+	for i := range others {
+		other := &others[i]
+		if other.UID == backup.UID || other.Status.Phase.Finished() {
+			continue
+		}
+		inFlight := other.Status.Phase == multigresv1alpha1.BackupPhaseTriggering ||
+			other.Status.Phase == multigresv1alpha1.BackupPhaseRunning
+		if inFlight || backuphandler.QueuedBefore(other, backup) {
+			return other, nil
+		}
+	}
+	return nil, nil
 }
 
 // trigger makes the one Backup call for this attempt.
