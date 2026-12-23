@@ -127,6 +127,19 @@ func (c *authVerifyCache) sync(
 	}
 }
 
+// advance moves the entries for uid to the auth revision that a pass's own
+// writes produced. Those writes touch no identity that still has an entry.
+func (c *authVerifyCache) advance(uid types.UID, revision uint64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s := c.servers[uid]; s != nil {
+		s.revision = revision
+	}
+}
+
 // applied reports whether the identity was fully reconciled with this grant
 // within its re-verification interval.
 func (c *authVerifyCache) applied(uid types.UID, identity string, fp grantFingerprint) bool {
@@ -168,7 +181,8 @@ func (c *authVerifyCache) forget(uid types.UID, identity string) {
 	}
 }
 
-// evict drops every entry for a TopoServer that is gone or no longer managed.
+// evict drops every entry for a TopoServer that is gone, no longer managed, or
+// changed by someone else.
 func (c *authVerifyCache) evict(name types.NamespacedName) {
 	if c == nil {
 		return

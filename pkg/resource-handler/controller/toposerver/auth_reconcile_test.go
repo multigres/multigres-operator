@@ -246,7 +246,7 @@ func TestTopologyAuthPrunesIdentitiesRecordedBeforeFailedGrant(t *testing.T) {
 	})
 	ready, err := r.reconcileTopologyAuth(ctx, ts, authListener{})
 	r.Client = originalClient
-	require.ErrorContains(t, err, "grant failed")
+	require.ErrorContains(t, err, "permission denied")
 	require.False(t, ready)
 	require.False(t, auth.enabled)
 	require.Equal(t, []string{"/multigres/project"}, ts.Status.AuthIdentities)

@@ -831,6 +831,10 @@ func TestReactivationRequiresUncachedDiscovery(t *testing.T) {
 	}
 }
 
+func otherTopoServer() *api.TopoServer {
+	return &api.TopoServer{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "stores"}}
+}
+
 func TestSharedSourceGrantRequiresTrackedOperatorCredential(t *testing.T) {
 	for name, tc := range map[string]struct {
 		contributor     string
@@ -848,6 +852,18 @@ func TestSharedSourceGrantRequiresTrackedOperatorCredential(t *testing.T) {
 		"source equals destination": {contributor: "projects/cluster", sameDestination: true, wantRefusal: true},
 		"unrecognised destination": {
 			contributor: "projects/cluster", destination: "10.0.0.5:2379", wantRefusal: true,
+		},
+		"alias in the cluster's namespace": {
+			contributor: "projects/cluster", destination: "alias:2379", wantRefusal: true,
+		},
+		"alias in the server's namespace": {
+			contributor: "projects/cluster", destination: "alias.stores.svc:2379", wantRefusal: true,
+		},
+		"two-label external name": {
+			contributor: "projects/cluster", destination: "etcd.example:2379", wantRefusal: true,
+		},
+		"headless destination": {
+			contributor: "projects/cluster", destination: "other-headless.stores.svc:2379",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -900,7 +916,7 @@ func TestSharedSourceGrantRequiresTrackedOperatorCredential(t *testing.T) {
 				},
 			}
 			grants, refused, err := desiredEtcdGrants(
-				t.Context(), authGrantReconciler(t, cluster, cell).Client, ts,
+				t.Context(), authGrantReconciler(t, cluster, cell, otherTopoServer()).Client, ts,
 			)
 			require.NoError(t, err)
 			if tc.wantRefusal {
@@ -960,7 +976,7 @@ func TestDesiredEtcdGrantsUsesMaterializedCellCredentialDuringGlobalMove(t *test
 			}
 
 			grants, refused, err := desiredEtcdGrants(
-				t.Context(), authGrantReconciler(t, cluster, cell).Client, ts,
+				t.Context(), authGrantReconciler(t, cluster, cell, otherTopoServer()).Client, ts,
 			)
 			require.NoError(t, err)
 			if tc.wantRefusal {
@@ -981,6 +997,42 @@ func TestDesiredEtcdGrantsUsesMaterializedCellCredentialDuringGlobalMove(t *test
 			)
 		})
 	}
+}
+
+// A destination that cannot be read is no evidence about the cluster, so it must
+// not turn into a refusal.
+func TestMoveWithUnreadableDestinationIsRetried(t *testing.T) {
+	cluster := authGrantCluster("project", "cluster")
+	global := cluster.Spec.GlobalTopoServer.External
+	global.Endpoints = []api.EndpointUrl{"other.stores:2379"}
+	global.CASecret, global.ClientCertSecret = "destination-ca", "destination-client"
+	secret := api.TopoClientCertSecretName(cluster.Name)
+	cell := &api.Cell{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "zone", Namespace: cluster.Namespace,
+			Labels: map[string]string{metadata.LabelMultigresCluster: cluster.Name},
+		},
+		Spec: api.CellSpec{Name: "zone", GlobalTopoServer: api.GlobalTopoServerRef{
+			Address: "shared.stores:2379", RootPath: "/multigres/project/global",
+			CASecret: secret, ClientCertSecret: secret,
+		}},
+	}
+	ts := &api.TopoServer{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "stores"},
+		Status:     api.TopoServerStatus{AuthEnabled: true},
+	}
+	reader := testutil.NewFakeClientWithFailures(
+		authGrantReconciler(t, cluster, cell, otherTopoServer()).Client,
+		&testutil.FailureConfig{OnGet: func(key client.ObjectKey) error {
+			if key.Name == "other" {
+				return errors.New("server read unavailable")
+			}
+			return nil
+		}},
+	)
+	_, refused, err := desiredEtcdGrants(t.Context(), reader, ts)
+	require.ErrorContains(t, err, "server read unavailable")
+	require.Empty(t, refused)
 }
 
 func TestDesiredEtcdGrantsRejectsUnknownOwnerKind(t *testing.T) {

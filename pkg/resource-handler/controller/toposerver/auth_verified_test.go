@@ -1,10 +1,12 @@
 package toposerver
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -59,10 +61,9 @@ func (h *verifyHarness) pass(
 	return result
 }
 
-// settle runs passes until one changes nothing, which is the first to be cached.
+// settle applies desired and leaves it cached.
 func (h *verifyHarness) settle(c *fakeEtcdAuth, desired []etcdIdentityGrant) {
 	h.t.Helper()
-	h.pass(c, desired)
 	h.pass(c, desired)
 	c.resetCounts()
 }
@@ -237,11 +238,106 @@ func TestVerifiedPassReverifiesAfterRestore(t *testing.T) {
 		h.settle(c, numberedGrants(2))
 		backup := c.snapshot()
 		h.pass(c, wide)
-		require.False(t, h.cached(name, wide), "a pass that wrote is not cached")
+		require.True(t, h.cached(name, wide), "a pass that wrote is cached")
 
 		c.restore(backup)
 		h.pass(c, wide)
 		require.Len(t, c.roles[name], 2, "the lost grant is applied again")
+	})
+}
+
+func TestVerifiedPassKeepsEntriesAcrossItsOwnWrites(t *testing.T) {
+	h, c := newVerifyHarness(t), newVerifiedEtcd()
+	grants := numberedGrants(6)
+	h.settle(c, grants[:5])
+
+	name := grants[2].Name
+	grants[2] = prefixGrant(name, nil, name+"/global/", name+"/extra/")
+	h.pass(c, grants[1:], grants[0].Name)
+	require.NotContains(t, c.roles, grants[0].Name)
+
+	c.resetCounts()
+	h.pass(c, grants[1:])
+	require.Equal(t, fixedRoleGets, c.roleGets, "nothing is read again after a pass that wrote")
+	require.Equal(t, fixedUserGets, c.userGets)
+	require.Empty(t, c.mutations)
+}
+
+func TestVerifiedPassTrustsNothingAfterUnexplainedChange(t *testing.T) {
+	for name, tc := range map[string]struct {
+		disturb func(*fakeEtcdAuth, string)
+	}{
+		"someone else writes during the pass": {
+			disturb: func(c *fakeEtcdAuth, victim string) {
+				c.onGrant = func(string) {
+					stolen := etcdPrefixPermission("/stolen/")
+					c.roles[victim] = append(c.roles[victim], &authpb.Permission{
+						Key: []byte(stolen.Key), RangeEnd: []byte(stolen.RangeEnd),
+					})
+					c.revision++
+				}
+			},
+		},
+		"a write has an unknown outcome": {
+			disturb: func(c *fakeEtcdAuth, _ string) {
+				c.lostGrants = map[string]bool{"/multigres/p0002": true}
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, c := newVerifyHarness(t), newVerifiedEtcd()
+			grants := numberedGrants(3)
+			h.settle(c, grants)
+			changed := grants[2].Name
+			grants[2] = prefixGrant(changed, nil, changed+"/global/", changed+"/extra/")
+			tc.disturb(c, grants[0].Name)
+			h.pass(c, grants)
+			for _, grant := range grants {
+				require.False(t, h.cached(grant.Name, grants), grant.Name)
+			}
+
+			c.onGrant, c.lostGrants = nil, nil
+			h.pass(c, grants)
+			require.Equal(t, []string{grants[0].Name + "/global/"},
+				rolePermissionKeys(c, grants[0].Name))
+			require.Len(t, c.roles[changed], 2)
+			require.True(t, h.cached(changed, grants))
+		})
+	}
+}
+
+// Every pass here has time for only some of the identities, so the work finishes
+// only if each pass keeps what the one before it verified.
+func TestVerifiedPassKeepsProgressWhenOutOfTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, c := newVerifyHarness(t), newVerifiedEtcd()
+		grants := numberedGrants(100)
+		stale := numberedGrants(101)[100].Name
+		c.users[stale], c.roles[stale] = []string{stale}, nil
+		c.roleGetDelay = time.Second
+		passes := 0
+		for {
+			passes++
+			require.Less(t, passes, 6, "passes do not build on each other")
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			result, err := reconcileEtcdAuth(ctx, c, grants, []string{stale}, authPassOptions{
+				continueOnError: true,
+				identityTimeout: authIdentityTimeout,
+				verified:        h.cache,
+				server:          h.server,
+				uid:             h.uid,
+			})
+			require.NoError(t, ctx.Err(), "a pass stops before its deadline")
+			cancel()
+			require.Empty(t, result.failed)
+			if err == nil {
+				break
+			}
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		}
+		require.Greater(t, passes, 1)
+		require.NotContains(t, c.users, stale)
+		require.Len(t, c.users, len(grants)+2)
 	})
 }
 

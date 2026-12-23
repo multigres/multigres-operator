@@ -46,7 +46,9 @@ func (r *TopoServerReconciler) confirmIdentityRemoval(
 		grants[grant.Name] = &grant
 	}
 	for _, key := range departed {
-		reason, err := r.addLiveClusterGrants(ctx, ts, key, grants)
+		reason, err := r.addLiveClusterGrants(
+			ctx, ts, key, grants, grantsPartially(ts, tolerate),
+		)
 		if err != nil {
 			refusal, err := configRefusal(tolerate, key, err)
 			if err != nil {
@@ -82,7 +84,7 @@ func (r *TopoServerReconciler) confirmRangeRemoval(
 	}
 	grants := map[string]*etcdIdentityGrant{}
 	for _, key := range keys {
-		refusal, err := r.addLiveClusterGrants(ctx, ts, key, grants)
+		refusal, err := r.addLiveClusterGrants(ctx, ts, key, grants, false)
 		if err != nil {
 			return fmt.Errorf("confirming range removal for %q: %w", desired.Name, err)
 		}
@@ -114,6 +116,7 @@ func (r *TopoServerReconciler) addLiveClusterGrants(
 	ts *api.TopoServer,
 	key client.ObjectKey,
 	grants map[string]*etcdIdentityGrant,
+	partial bool,
 ) (string, error) {
 	cluster := &api.MultigresCluster{}
 	if err := r.APIReader.Get(ctx, key, cluster); err != nil {
@@ -133,6 +136,7 @@ func (r *TopoServerReconciler) addLiveClusterGrants(
 		cluster,
 		clusterOwnedCells(indexCellsByCluster(cells.Items)[key], cluster),
 		grants,
+		partial,
 	)
 }
 

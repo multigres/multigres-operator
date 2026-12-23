@@ -3,7 +3,10 @@ package toposerver
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/etcd/api/v3/authpb"
@@ -55,6 +58,10 @@ func TestRestrictedServerActivatesWithoutRefusedClusters(t *testing.T) {
 		},
 	}
 	for name, tc := range tenantConfigErrors {
+		if name == "unresolved Cell template" {
+			// This cluster keeps its other roots. See the next test.
+			continue
+		}
 		tests[name] = struct {
 			configure func(*api.MultigresCluster)
 			cause     string
@@ -82,6 +89,103 @@ func TestRestrictedServerActivatesWithoutRefusedClusters(t *testing.T) {
 			require.Equal(t, []string{"/multigres/project"}, ts.Status.AuthIdentities)
 		})
 	}
+}
+
+// The global root and the existing Cell's local root resolve, and only the
+// pending Cell does not, so the pods already running keep both.
+func TestActivationGrantsResolvedRootsOfClusterWithBrokenPendingCell(t *testing.T) {
+	const identity = "/multigres/tenant"
+	setup := func(t *testing.T) (
+		*TopoServerReconciler, *api.TopoServer, *fakeEtcdAuth, *api.MultigresCluster,
+	) {
+		t.Helper()
+		r, ts, _, auth := authReconcileFixture(t)
+		tenant := authGrantCluster("tenant", "tenant")
+		tenant.Spec.Cells = []api.CellConfig{
+			{Name: "zone-a", CellTemplate: "zone"}, {Name: "zone-b", CellTemplate: "missing"},
+		}
+		require.NoError(t, r.Create(t.Context(), tenant))
+		require.NoError(t, r.Create(t.Context(), &api.Cell{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "tenant-zone-a", Namespace: tenant.Namespace,
+				Labels: map[string]string{metadata.LabelMultigresCluster: tenant.Name},
+			},
+			Spec: api.CellSpec{
+				Name: "zone-a",
+				GlobalTopoServer: api.GlobalTopoServerRef{
+					Address: "shared.stores:2379", RootPath: identity + "/global",
+				},
+				TopoServer: &api.LocalTopoServerSpec{External: &api.ExternalTopoServerSpec{
+					Endpoints: []api.EndpointUrl{"https://shared.stores:2379"},
+					RootPath:  identity + "/zone-a",
+				}},
+			},
+		}))
+		return r, ts, auth, tenant
+	}
+	granted := []string{identity + "/global/", identity + "/zone-a/"}
+	requireReported := func(t *testing.T, ts *api.TopoServer, err error) {
+		t.Helper()
+		require.ErrorContains(t, err, "projects/tenant")
+		require.ErrorContains(t, err, "'missing' not found")
+		requireAuthorizationCondition(t, ts, metav1.ConditionFalse, "ClusterConfigInvalid")
+	}
+
+	t.Run("activates and settles", func(t *testing.T) {
+		r, ts, auth, tenant := setup(t)
+		err := fencedPass(t, r, ts)
+		requireReported(t, ts, err)
+		require.ErrorContains(t, err, "only to their other topology roots")
+		require.NotContains(t, err.Error(), "get no topology access")
+		require.True(t, auth.enabled)
+		require.Equal(t, []string{identity}, auth.users[identity])
+		require.Equal(t, granted, rolePermissionKeys(auth, identity))
+		require.Equal(t, "projects/tenant", ts.Status.AuthIdentityClusters[identity])
+
+		_, err = r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+		requireReported(t, ts, err)
+		require.ErrorContains(t, err, "keep the topology access they already have")
+		require.Equal(t, granted, rolePermissionKeys(auth, identity))
+
+		require.NoError(t, r.Get(t.Context(), client.ObjectKeyFromObject(tenant), tenant))
+		tenant.Spec.Cells[1] = api.CellConfig{Name: "zone-b", Spec: &api.CellInlineSpec{
+			LocalTopoServer: &api.LocalTopoServerSpec{External: &api.ExternalTopoServerSpec{
+				Endpoints: []api.EndpointUrl{"https://shared.stores:2379"},
+				RootPath:  identity + "/zone-b",
+			}},
+		}}
+		require.NoError(t, r.Update(t.Context(), tenant))
+		_, err = r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+		require.NoError(t, err)
+		require.Equal(t, append(granted, identity+"/zone-b/"), rolePermissionKeys(auth, identity))
+	})
+	t.Run("removes ranges put on its role while auth was off", func(t *testing.T) {
+		r, ts, auth, _ := setup(t)
+		wide := etcdPrefixPermission("/multigres/")
+		auth.roles[identity] = []*authpb.Permission{{
+			Key: []byte(wide.Key), RangeEnd: []byte(wide.RangeEnd), PermType: wide.Type,
+		}}
+		requireReported(t, ts, fencedPass(t, r, ts))
+		require.True(t, auth.enabled, "the leftover range does not block activation")
+		require.Equal(t, granted, rolePermissionKeys(auth, identity))
+	})
+	t.Run("finishes after an interrupted attempt", func(t *testing.T) {
+		r, ts, auth, _ := setup(t)
+		auth.failRoles = map[string]bool{identity: true}
+		require.Error(t, fencedPass(t, r, ts))
+		require.False(t, auth.enabled)
+		auth.failRoles = nil
+		requireReported(t, ts, fencedPass(t, r, ts))
+		require.True(t, auth.enabled)
+		require.Equal(t, granted, rolePermissionKeys(auth, identity))
+	})
+	t.Run("still blocks an open listener", func(t *testing.T) {
+		r, ts, auth, _ := setup(t)
+		_, err := r.reconcileTopologyAuth(t.Context(), ts, authListener{})
+		require.ErrorContains(t, err, "'missing' not found")
+		require.False(t, auth.enabled)
+		require.Empty(t, auth.mutations)
+	})
 }
 
 // restoredFixture returns a server that had auth on for the fixture's cluster
@@ -305,6 +409,16 @@ func TestUpdateStatusLeavesIdentitiesToTheirWriter(t *testing.T) {
 	require.Equal(t, []string{"/multigres/project"}, stored.Status.AuthIdentities)
 }
 
+func recordedWarnings(recorder *record.FakeRecorder) []string {
+	var found []string
+	for len(recorder.Events) > 0 {
+		if event := <-recorder.Events; strings.HasPrefix(event, "Warning ") {
+			found = append(found, event)
+		}
+	}
+	return found
+}
+
 func TestReconcileWarnsAboutUnrecognizedEndpoints(t *testing.T) {
 	r, ts, auth, recorder := fullReconcileFixture(t)
 	for name, endpoint := range map[string]api.EndpointUrl{
@@ -324,22 +438,12 @@ func TestReconcileWarnsAboutUnrecognizedEndpoints(t *testing.T) {
 		}
 		require.NoError(t, r.Create(t.Context(), cluster))
 	}
-	warnings := func() []string {
-		var found []string
-		for len(recorder.Events) > 0 {
-			event := <-recorder.Events
-			if len(event) > 0 && event[0] == 'W' {
-				found = append(found, event)
-			}
-		}
-		return found
-	}
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ts)}
 
 	_, err := r.Reconcile(t.Context(), request)
 	require.NoError(t, err, "an unrecognized endpoint is not a refusal")
 	require.True(t, auth.enabled)
-	found := warnings()
+	found := recordedWarnings(recorder)
 	require.Len(t, found, 1)
 	require.Contains(t, found[0], "UnrecognizedTopologyEndpoint")
 	require.Contains(t, found[0], "projects/alias (https://etcd-alias.stores.svc:2379), "+
@@ -349,5 +453,52 @@ func TestReconcileWarnsAboutUnrecognizedEndpoints(t *testing.T) {
 
 	_, err = r.Reconcile(t.Context(), request)
 	require.NoError(t, err)
-	require.Empty(t, warnings())
+	require.Empty(t, recordedWarnings(recorder))
+}
+
+func TestUnrecognizedEndpointEventFollowsTheList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, ts, auth, recorder := fullReconcileFixture(t)
+		reconcile := func() []string {
+			t.Helper()
+			_, err := r.Reconcile(
+				t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ts)},
+			)
+			require.NoError(t, err)
+			return recordedWarnings(recorder)
+		}
+		addCluster := func(name string) *api.MultigresCluster {
+			t.Helper()
+			cluster := authGrantCluster(name, name)
+			cluster.Spec.GlobalTopoServer.External.Endpoints = []api.EndpointUrl{
+				"https://10.0.0.5:2379",
+			}
+			require.NoError(t, r.Create(t.Context(), cluster))
+			return cluster
+		}
+
+		first := addCluster("first")
+		found := reconcile()
+		require.Len(t, found, 1)
+		require.Contains(t, found[0], "lose access once authorization is on")
+		require.True(t, auth.enabled)
+
+		addCluster("second")
+		require.Empty(t, reconcile(), "the next look is not due yet")
+		time.Sleep(endpointWarningInterval)
+		found = reconcile()
+		require.Len(t, found, 1, "a cluster that joins an active server is reported")
+		require.Contains(t, found[0], "projects/first")
+		require.Contains(t, found[0], "projects/second")
+		require.Contains(t, found[0], "get no access from that endpoint")
+
+		time.Sleep(endpointWarningInterval)
+		require.Empty(t, reconcile(), "an unchanged list is not reported again")
+
+		require.NoError(t, r.Delete(t.Context(), first))
+		time.Sleep(endpointWarningInterval)
+		found = reconcile()
+		require.Len(t, found, 1)
+		require.NotContains(t, found[0], "projects/first")
+	})
 }
