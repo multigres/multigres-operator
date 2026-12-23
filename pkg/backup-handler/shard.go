@@ -23,7 +23,8 @@ func ShardLabels(cluster, database, tableGroup, shard string) map[string]string 
 
 // BackupShardLabels returns ShardLabels for a MultigresBackup's spec.
 func BackupShardLabels(b *multigresv1alpha1.MultigresBackup) map[string]string {
-	return ShardLabels(b.Spec.ClusterRef.Name, b.Spec.Database, b.Spec.TableGroup, b.Spec.Shard)
+	return ShardLabels(b.Spec.ClusterRef.Name, string(b.Spec.Database),
+		string(b.Spec.TableGroup), string(b.Spec.Shard))
 }
 
 // ListShardBackups lists every MultigresBackup for one shard. It matches on
@@ -40,8 +41,8 @@ func ListShardBackups(
 	}
 	var out []multigresv1alpha1.MultigresBackup
 	for _, b := range list.Items {
-		if b.Spec.ClusterRef.Name == cluster && b.Spec.Database == database &&
-			b.Spec.TableGroup == tableGroup && b.Spec.Shard == shard {
+		if b.Spec.ClusterRef.Name == cluster && string(b.Spec.Database) == database &&
+			string(b.Spec.TableGroup) == tableGroup && string(b.Spec.Shard) == shard {
 			out = append(out, b)
 		}
 	}

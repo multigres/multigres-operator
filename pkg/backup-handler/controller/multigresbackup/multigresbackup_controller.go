@@ -183,8 +183,8 @@ func (r *Reconciler) reconcilePending(
 	cluster *multigresv1alpha1.MultigresCluster,
 ) (ctrl.Result, error) {
 	others, err := backuphandler.ListShardBackups(ctx, r.Client, backup.Namespace,
-		backup.Spec.ClusterRef.Name, backup.Spec.Database, backup.Spec.TableGroup,
-		backup.Spec.Shard)
+		backup.Spec.ClusterRef.Name, string(backup.Spec.Database),
+		string(backup.Spec.TableGroup), string(backup.Spec.Shard))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -236,9 +236,9 @@ func (r *Reconciler) trigger(
 	rpcCtx, cancel := context.WithTimeout(ctx, rpcTimeout)
 	defer cancel()
 	resp, err := ma.Backup(rpcCtx, &multiadminpb.BackupRequest{
-		Database:     backup.Spec.Database,
-		TableGroup:   backup.Spec.TableGroup,
-		Shard:        backup.Spec.Shard,
+		Database:     string(backup.Spec.Database),
+		TableGroup:   string(backup.Spec.TableGroup),
+		Shard:        string(backup.Spec.Shard),
 		Type:         string(backup.Spec.Type),
 		ForcePrimary: backup.Spec.ForcePrimary,
 	})
@@ -299,9 +299,9 @@ func (r *Reconciler) reconcileRunning(
 	// include the shard so multiadmin can ask a pooler after a restart.
 	resp, err := ma.GetBackupJobStatus(rpcCtx, &multiadminpb.GetBackupJobStatusRequest{
 		JobId:      backup.Status.JobID,
-		Database:   backup.Spec.Database,
-		TableGroup: backup.Spec.TableGroup,
-		Shard:      backup.Spec.Shard,
+		Database:   string(backup.Spec.Database),
+		TableGroup: string(backup.Spec.TableGroup),
+		Shard:      string(backup.Spec.Shard),
 	})
 	if status.Code(err) == codes.NotFound {
 		if backup.Status.NotFoundSince == nil {
@@ -365,9 +365,9 @@ func (r *Reconciler) reconcileCompleted(
 	rpcCtx, cancel := context.WithTimeout(ctx, rpcTimeout)
 	defer cancel()
 	list, err := ma.GetBackups(rpcCtx, &multiadminpb.GetBackupsRequest{
-		Database:   backup.Spec.Database,
-		TableGroup: backup.Spec.TableGroup,
-		Shard:      backup.Spec.Shard,
+		Database:   string(backup.Spec.Database),
+		TableGroup: string(backup.Spec.TableGroup),
+		Shard:      string(backup.Spec.Shard),
 	})
 	if err != nil {
 		// temporary, retried with backoff.
