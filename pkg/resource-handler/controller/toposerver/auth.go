@@ -13,6 +13,7 @@ import (
 	"go.etcd.io/etcd/api/v3/authpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc/codes"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -66,6 +67,99 @@ type etcdAuthClient interface {
 		string,
 		string,
 	) (*clientv3.AuthRoleRevokePermissionResponse, error)
+}
+
+// countingAuthClient counts the writes that raise etcd's auth revision, so a
+// pass can tell its own changes from someone else's. etcd raises the revision by
+// one for each change it accepts and not at all for one it rejects. Granting a
+// role the user already holds succeeds without raising it, so callers read the
+// user first.
+type countingAuthClient struct {
+	etcdAuthClient
+	acknowledged uint64
+	// unknown is set once a write failed in a way that may still have applied.
+	unknown bool
+}
+
+func countWrite[T any](c *countingAuthClient, response T, err error) (T, error) {
+	switch {
+	case err == nil:
+		c.acknowledged++
+	case !rejectedByEtcd(err):
+		c.unknown = true
+	}
+	return response, err
+}
+
+// rejectedByEtcd reports whether err is etcd's own refusal of a request, as
+// opposed to a timeout or a lost connection.
+func rejectedByEtcd(err error) bool {
+	var etcdErr rpctypes.EtcdError
+	if !errors.As(err, &etcdErr) {
+		return false
+	}
+	switch etcdErr.Code() {
+	case codes.FailedPrecondition, codes.InvalidArgument, codes.PermissionDenied:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *countingAuthClient) UserDelete(
+	ctx context.Context, user string,
+) (*clientv3.AuthUserDeleteResponse, error) {
+	response, err := c.etcdAuthClient.UserDelete(ctx, user)
+	return countWrite(c, response, err)
+}
+
+func (c *countingAuthClient) UserAddWithOptions(
+	ctx context.Context, user, password string, options *clientv3.UserAddOptions,
+) (*clientv3.AuthUserAddResponse, error) {
+	response, err := c.etcdAuthClient.UserAddWithOptions(ctx, user, password, options)
+	return countWrite(c, response, err)
+}
+
+func (c *countingAuthClient) UserGrantRole(
+	ctx context.Context, user, role string,
+) (*clientv3.AuthUserGrantRoleResponse, error) {
+	response, err := c.etcdAuthClient.UserGrantRole(ctx, user, role)
+	return countWrite(c, response, err)
+}
+
+func (c *countingAuthClient) UserRevokeRole(
+	ctx context.Context, user, role string,
+) (*clientv3.AuthUserRevokeRoleResponse, error) {
+	response, err := c.etcdAuthClient.UserRevokeRole(ctx, user, role)
+	return countWrite(c, response, err)
+}
+
+func (c *countingAuthClient) RoleDelete(
+	ctx context.Context, role string,
+) (*clientv3.AuthRoleDeleteResponse, error) {
+	response, err := c.etcdAuthClient.RoleDelete(ctx, role)
+	return countWrite(c, response, err)
+}
+
+func (c *countingAuthClient) RoleAdd(
+	ctx context.Context, role string,
+) (*clientv3.AuthRoleAddResponse, error) {
+	response, err := c.etcdAuthClient.RoleAdd(ctx, role)
+	return countWrite(c, response, err)
+}
+
+func (c *countingAuthClient) RoleGrantPermission(
+	ctx context.Context, role, key, rangeEnd string, permission clientv3.PermissionType,
+) (*clientv3.AuthRoleGrantPermissionResponse, error) {
+	response, err := c.etcdAuthClient.RoleGrantPermission(ctx, role, key, rangeEnd, permission)
+	return countWrite(c, response, err)
+}
+
+func (c *countingAuthClient) RoleRevokePermission(
+	ctx context.Context, role, key, rangeEnd string,
+) (*clientv3.AuthRoleRevokePermissionResponse, error) {
+	response, err := c.etcdAuthClient.RoleRevokePermission(ctx, role, key, rangeEnd)
+	return countWrite(c, response, err)
 }
 
 type etcdPermission struct {
@@ -317,43 +411,64 @@ func (o authPassOptions) run(ctx context.Context, f func(context.Context) error)
 	return f(ctx)
 }
 
-// recordVerified caches what a pass verified, unless the auth revision moved
-// since start. Entries are kept under the starting revision, and a restore to it
-// would bring back the state from before the pass's own writes.
+// caches reports whether a pass that started at status may cache what it
+// verifies. While auth is off anyone can change users and roles.
+func (o authPassOptions) caches(status *clientv3.AuthStatusResponse) bool {
+	return o.verified != nil && status.Enabled && status.Header != nil &&
+		status.Header.ClusterId != 0
+}
+
+// recordVerified caches what a pass verified and moves the server's entries to
+// the auth revision the pass ended at. It does so only when the pass's own
+// writes account for every revision since start. Anything else means that etcd
+// may hold a change the pass did not see, so all entries are dropped.
 func (o authPassOptions) recordVerified(
 	ctx context.Context,
-	c etcdAuthClient,
+	c *countingAuthClient,
 	start *clientv3.AuthStatusResponse,
 	verified map[string]grantFingerprint,
 ) {
-	if o.verified == nil || len(verified) == 0 {
+	if !o.caches(start) || (len(verified) == 0 && c.acknowledged == 0 && !c.unknown) {
 		return
 	}
 	// A failed read only costs the next pass a full verification.
-	if err := o.run(ctx, func(ctx context.Context) error {
+	if c.unknown || o.run(ctx, func(ctx context.Context) error {
 		end, err := readEtcdAuthStatus(ctx, c)
 		if err != nil {
 			return err
 		}
-		if end.AuthRevision != start.AuthRevision {
-			return errors.New("etcd auth revision changed")
+		if !end.Enabled || etcdAuthClusterID(end) != etcdAuthClusterID(start) ||
+			end.AuthRevision != start.AuthRevision+c.acknowledged {
+			return errors.New("etcd auth changed outside this pass")
 		}
 		return nil
-	}); err != nil {
+	}) != nil {
+		o.verified.evict(o.server)
 		return
 	}
+	o.verified.advance(o.uid, start.AuthRevision+c.acknowledged)
 	for identity, fingerprint := range verified {
 		o.verified.record(o.uid, identity, fingerprint)
 	}
 }
 
+// outOfTime reports whether the pass may run out of time before it finishes one
+// more identity and the status read that lets it keep its progress. Stopping
+// first also keeps the pass deadline from cutting off a write, whose outcome
+// would then be unknown.
+func (o authPassOptions) outOfTime(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ok && time.Until(deadline) < 2*o.identityTimeout
+}
+
 func reconcileEtcdAuth(
 	ctx context.Context,
-	c etcdAuthClient,
+	etcd etcdAuthClient,
 	desired []etcdIdentityGrant,
 	previous []string,
 	opts authPassOptions,
 ) (authPassResult, error) {
+	c := &countingAuthClient{etcdAuthClient: etcd}
 	result := authPassResult{failed: map[string]error{}}
 	status := opts.status
 	if status == nil {
@@ -396,6 +511,14 @@ func reconcileEtcdAuth(
 		opts.server, opts.uid, clusterID, status.AuthRevision, status.Enabled, desiredNames,
 	)
 	verified := map[string]grantFingerprint{}
+	pause := func() bool { return opts.caches(status) && opts.outOfTime(ctx) }
+	paused := func() (authPassResult, error) {
+		opts.recordVerified(ctx, c, status, verified)
+		return result, fmt.Errorf(
+			"etcd authorization pass is out of time, and the next one continues from here: %w",
+			context.DeadlineExceeded,
+		)
+	}
 	for _, grant := range desired {
 		if ctx.Err() != nil {
 			return result, context.Cause(ctx)
@@ -403,6 +526,9 @@ func reconcileEtcdAuth(
 		fingerprint := grant.fingerprint()
 		if opts.verified.applied(opts.uid, grant.Name, fingerprint) {
 			continue
+		}
+		if pause() {
+			return paused()
 		}
 		if err := opts.run(ctx, func(ctx context.Context) error {
 			return reconcileEtcdIdentity(ctx, c, grant, opts.confirmRangeRemoval)
@@ -422,6 +548,9 @@ func reconcileEtcdAuth(
 		}
 		if ctx.Err() != nil {
 			return result, context.Cause(ctx)
+		}
+		if pause() {
+			return paused()
 		}
 		if err := opts.run(ctx, func(ctx context.Context) error {
 			return deleteEtcdIdentity(ctx, c, identity)

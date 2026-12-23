@@ -27,11 +27,17 @@ type fakeEtcdAuth struct {
 	blockRoles     map[string]bool
 	// clusterID is the etcd cluster ID reported in response headers.
 	clusterID uint64
-	// revision is the auth revision, which every change raises.
+	// revision is the auth revision, which every change but enabling raises.
 	revision           uint64
 	roleGets, userGets int
 	// userDeleteDelay makes each UserDelete wait, or fail when its context ends first.
 	userDeleteDelay time.Duration
+	// roleGetDelay makes each RoleGet take that long.
+	roleGetDelay time.Duration
+	// lostGrants names roles whose permission grants apply but report a timeout.
+	lostGrants map[string]bool
+	// onGrant runs after each accepted permission grant.
+	onGrant func(role string)
 }
 
 func (f *fakeEtcdAuth) UserDelete(
@@ -95,7 +101,7 @@ func (f *fakeEtcdAuth) AuthEnable(context.Context) (*clientv3.AuthEnableResponse
 		!slices.Contains(f.users[operatorEtcdUsername], "root") {
 		return nil, errors.New("missing administration identity")
 	}
-	f.mutate("enable")
+	f.mutations = append(f.mutations, "enable")
 	f.enabled = true
 	return &clientv3.AuthEnableResponse{}, nil
 }
@@ -151,6 +157,7 @@ func (f *fakeEtcdAuth) RoleGet(
 	role string,
 ) (*clientv3.AuthRoleGetResponse, error) {
 	f.roleGets++
+	time.Sleep(f.roleGetDelay)
 	if f.blockRoles[role] {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -179,7 +186,7 @@ func (f *fakeEtcdAuth) RoleGrantPermission(
 	permission clientv3.PermissionType,
 ) (*clientv3.AuthRoleGrantPermissionResponse, error) {
 	if f.failGrant || f.failRoles[role] {
-		return nil, errors.New("grant failed")
+		return nil, rpctypes.ErrPermissionDenied
 	}
 	f.mutate("permission:" + role + ":" + key)
 	f.roles[role] = slices.DeleteFunc(f.roles[role], func(p *authpb.Permission) bool {
@@ -188,6 +195,12 @@ func (f *fakeEtcdAuth) RoleGrantPermission(
 	f.roles[role] = append(f.roles[role], &authpb.Permission{
 		Key: []byte(key), RangeEnd: []byte(end), PermType: authpb.Permission_Type(permission),
 	})
+	if f.onGrant != nil {
+		f.onGrant(role)
+	}
+	if f.lostGrants[role] {
+		return nil, rpctypes.ErrTimeout
+	}
 	return &clientv3.AuthRoleGrantPermissionResponse{}, nil
 }
 

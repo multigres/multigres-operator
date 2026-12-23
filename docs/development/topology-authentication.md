@@ -227,9 +227,9 @@ grant ends when retirement deletes the server, not when the spec moves. This
 holds when the new server uses custom credentials too. A tenant moving off a
 shared server can keep its grant while its existing Cell still names that
 server for global or local topology and uses its operator-issued credential.
-That holds only when the cluster's new global endpoints name another
-TopoServer's Service. An IP address or an external DNS name could reach this
-same server, so the cluster is refused instead.
+That holds only when the cluster's new global endpoints name the Service of
+another TopoServer that exists. An IP address, an alias Service, or an external
+DNS name could reach this same server, so the cluster is refused instead.
 
 ## Enabling managed authorization
 
@@ -357,10 +357,13 @@ a count of the rest.
 Once the listener is restricted, a refused cluster no longer stops activation,
 because waiting would keep every tenant locked out. The controller activates auth
 for the other clusters and keeps reporting the refused one. The refused cluster
-has no access until it is fixed. If its identity already has an etcd user and
+has no access until it is fixed. A cluster whose only problem is a Cell that does
+not exist yet and does not resolve, for example because its CellTemplate is
+missing, is reported too, but gets access to the roots that do resolve. Its
+running pods then keep working. If its identity already has an etcd user and
 role, both are deleted, because anyone could have changed them while auth was
 off. If another cluster shares the identity, the identity is created again with
-only the ranges that the other cluster needs.
+only the ranges that the other cluster needs, or that resolved.
 
 After activation, a refused cluster gets no new grant and the other identities
 keep reconciling. The `AuthorizationReady` message names the cluster, the
@@ -422,7 +425,7 @@ is immutable. They need a separate migration to a TLS-enabled topology server.
 Check how each cluster addresses the server. The controller finds a cluster
 through the server's Service names. A cluster that uses an IP address, an alias
 Service, or another DNS domain gets no grant and loses access when auth turns on.
-Before activation the controller records an `UnrecognizedTopologyEndpoint`
+The controller records an `UnrecognizedTopologyEndpoint`
 warning event on the TopoServer. It names the clusters that use an
 operator-issued certificate from the same issuer and an endpoint that names no
 known TopoServer. The operator cannot tell whether such an endpoint reaches this
@@ -432,6 +435,11 @@ auth, and change those endpoints to the server's Service name:
 ```sh
 kubectl -n infra get events --field-selector reason=UnrecognizedTopologyEndpoint
 ```
+
+The controller looks when it reconciles the server, at most once every five
+minutes, and records a new event only when the list changes. It keeps looking
+after activation, so a cluster that joins later is reported too, usually
+within about an hour. An operator restart records the event again.
 
 The events appear only after auth is requested. On a server where nothing else
 blocks activation, that leaves no time to act on them, so check the endpoints of
@@ -514,7 +522,8 @@ off would give every certificate the whole key space.
 Because the listener is already restricted, a refused cluster does not block
 reactivation. The other clusters get their access back. The refused cluster loses
 the access it had, because the controller deletes its etcd user and role, and
-gets it back when it is fixed. `AuthorizationReady` names it. An unknown etcd user
+gets it back when it is fixed. A cluster with a pending Cell that does not resolve
+gets its other roots back at once. `AuthorizationReady` names it. An unknown etcd user
 in the restored data does block reactivation until it is deleted.
 
 A standalone server has no owner and is built to be shared. With no tenants it
@@ -643,8 +652,11 @@ The operator records applied grants in memory and skips unchanged identities.
 It keys the record by TopoServer UID, etcd cluster ID, and etcd auth revision,
 which etcd raises on every change to a user or role. Any change the operator did
 not make, and a restored snapshot, therefore make the next pass verify every
-identity. A pass that changed etcd itself is not trusted for the next one, so the
-pass after it verifies every identity once. For each identity it
+identity. A pass counts its own changes. When they account for the whole rise in
+the revision, the record moves to the new revision and stays valid. When they do
+not, or when a write timed out and may have applied, the record for that server
+is dropped. A pass that is about to run out of its five minutes stops early and
+keeps what it verified, so the next pass continues from there. For each identity it
 keeps a hash of the desired grant and when it was verified. A pass skips the
 etcd reads and writes for an identity when its grant hash equals the recorded
 one and the entry has not expired. An identity that fails or is pruned loses its entry. The operator drops every
@@ -743,9 +755,9 @@ Auth on a server shared by many clusters is sized for tens of clusters, not
 thousands. Per-cluster grants, with a grant per MultigresCluster, a finalizer,
 and key cleanup, are the planned fix. A pass with nothing to change costs one auth status read plus the reads for the
 two administrator users and the `root` role, plus the reads for identities
-whose entries have expired. A pass that verifies any identity reads the auth
-status once more. The first pass after an operator restart, the pass after any
-change to an etcd user or role, and a resync an hour after the last pass verify
+whose entries have expired. A pass that verifies or changes any identity reads the
+auth status once more. The first pass after an operator restart, the pass after a
+change to an etcd user or role that the operator did not make, and a resync an hour after the last pass verify
 every identity. That takes one role read and one user read each, so it grows with
 the number of identities. etcd serves each of those reads through
 raft. Each Cell spec change on a referencing cluster re-runs the pass through
@@ -831,9 +843,9 @@ data unchanged.
 | `authEnabled` stays false | Read the `AuthorizationReady` reason. `PendingCredentials` means the serving Secret or the shared administrator Secret is incomplete. For `ReconcileFailed`, the message names the unresolved Cell, custom-credential cluster, or etcd error. `ProjectRefRequired` names each refused cluster and why. Set the `multigres.com/project-ref` annotation on a cluster that has none. `ClusterConfigInvalid` can name a root that is outside the project prefix. Move it under `/multigres/<ref>`. |
 | A cluster has `TopologyReady=False` with reason `TopologyAuthRequiresProjectRef` | The cluster uses an auth-managed server, owned or referenced, and has no `multigres.com/project-ref` annotation. Set the annotation, or use a server without managed authorization. Access the cluster already has on the server is kept, not revoked, until the annotation is restored or the cluster is deleted. |
 | Workloads fail after activation despite `authEnabled: true` | Check that the cluster Certificate is Ready and every topology client mounts the cluster Secret. |
-| `AuthorizationReady=False` with reason `ClusterConfigInvalid` | A referencing cluster cannot be authorized. The message names the cluster and the cause, such as custom credentials, a missing template, or a root outside the project prefix. While the listener is still open only a root outside the prefix has this reason, and the others fail the pass with `ReconcileFailed`. Fix that cluster. After activation its existing access is kept and the other clusters keep reconciling meanwhile. |
+| `AuthorizationReady=False` with reason `ClusterConfigInvalid` | A referencing cluster cannot be authorized. The message names the cluster and the cause, such as custom credentials, a missing template, or a root outside the project prefix. While the listener is still open only a root outside the prefix has this reason, and the others fail the pass with `ReconcileFailed`. Fix that cluster. After activation its existing access is kept and the other clusters keep reconciling meanwhile. During activation a cluster with a pending Cell that does not resolve gets only its other roots. |
 | The message says `unexpected etcd user` | etcd holds a user the operator did not create. Delete it with `etcdctl user delete` if nothing needs it. |
-| An `UnrecognizedTopologyEndpoint` event on the TopoServer | A cluster with a certificate from the same issuer uses an endpoint that names no TopoServer. If it reaches this server, change it to the Service name before activation. |
+| An `UnrecognizedTopologyEndpoint` event on the TopoServer | A cluster with a certificate from the same issuer uses an endpoint that names no TopoServer. If it reaches this server, change it to the Service name. Do that before activation, or the cluster loses access. |
 | Custom credential cluster blocks activation, or is refused | Use the operator-issued cluster certificate, or manage authorization on the external etcd independently. |
 | Removed identities remain in etcd | Leave `status.authIdentities` intact and read the `AuthorizationReady` message for the failed cleanup RPC. Identities the controller did not create need separate administration. |
 | Retirement is blocked after a move to a server with managed authorization | Expected. The retirement check needs `Status`, which etcd allows only to the `root` role, and the cluster certificate lacks it. The old TopoServer stays. Inspect `GlobalTopoRetireBlocked` events and controller logs. |
