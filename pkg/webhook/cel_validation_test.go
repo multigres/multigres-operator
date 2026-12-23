@@ -1095,6 +1095,39 @@ func TestCEL_MultigresBackup(t *testing.T) {
 		backup.Spec.Attempt != 1 {
 		t.Errorf("defaults not applied: %+v", backup.Spec)
 	}
+
+	// A name the shard's own CRDs would reject is rejected here too, rather
+	// than accepted and left to fail later as a label value.
+	for name, tc := range map[string]struct {
+		field  string
+		mutate func(*multigresv1alpha1.MultigresBackupSpec)
+	}{
+		"database with a space": {
+			field:  "spec.database",
+			mutate: func(s *multigresv1alpha1.MultigresBackupSpec) { s.Database = "my db" },
+		},
+		"uppercase table group": {
+			field:  "spec.tableGroup",
+			mutate: func(s *multigresv1alpha1.MultigresBackupSpec) { s.TableGroup = "Default" },
+		},
+		"shard longer than 25 characters": {
+			field: "spec.shard",
+			mutate: func(s *multigresv1alpha1.MultigresBackupSpec) {
+				s.Shard = multigresv1alpha1.ShardName(strings.Repeat("a", 26))
+			},
+		},
+	} {
+		invalid := &multigresv1alpha1.MultigresBackup{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "invalid-name-", Namespace: testNamespace},
+			Spec:       *backup.Spec.DeepCopy(),
+		}
+		tc.mutate(&invalid.Spec)
+		err := k8sClient.Create(ctx, invalid)
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tc.field) {
+			t.Errorf("%s: expected %s to be rejected as invalid, got %v", name, tc.field, err)
+		}
+	}
+
 	for name, mutate := range map[string]func(*multigresv1alpha1.MultigresBackupSpec){
 		"type":  func(s *multigresv1alpha1.MultigresBackupSpec) { s.Type = multigresv1alpha1.BackupKindDifferential },
 		"shard": func(s *multigresv1alpha1.MultigresBackupSpec) { s.Shard = "1" },
