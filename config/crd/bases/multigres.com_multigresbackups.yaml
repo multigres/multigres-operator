@@ -82,7 +82,10 @@ spec:
                 - name
                 type: object
               database:
+                description: Database is the name of the database to back up.
+                maxLength: 30
                 minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               forcePrimary:
                 description: ForcePrimary allows the backup to run on the primary.
@@ -94,10 +97,16 @@ spec:
                 format: date-time
                 type: string
               shard:
+                description: Shard is the shard to back up, for example "0-inf".
+                maxLength: 25
                 minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               tableGroup:
+                description: TableGroup is the table group that holds the shard.
+                maxLength: 25
                 minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               timeoutSeconds:
                 default: 14400

@@ -93,12 +93,12 @@ type MultigresBackupSpec struct {
 	// ClusterRef is the MultigresCluster that owns the shard.
 	ClusterRef BackupClusterReference `json:"clusterRef"`
 
-	// +kubebuilder:validation:MinLength=1
-	Database string `json:"database"`
-	// +kubebuilder:validation:MinLength=1
-	TableGroup string `json:"tableGroup"`
-	// +kubebuilder:validation:MinLength=1
-	Shard string `json:"shard"`
+	// Database is the name of the database to back up.
+	Database DatabaseName `json:"database"`
+	// TableGroup is the table group that holds the shard.
+	TableGroup TableGroupName `json:"tableGroup"`
+	// Shard is the shard to back up, for example "0-inf".
+	Shard ShardName `json:"shard"`
 
 	// Type of backup.
 	Type BackupKind `json:"type"`
