@@ -2,7 +2,10 @@ package multigrescluster
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -164,9 +167,14 @@ func buildInternalCertificates(
 //
 // The issuer is the topology CA, not the cluster's own issuer: the credential
 // is only useful if it chains to a CA the topology server trusts.
+//
+// The URI SAN carries the cluster identity in SPIFFE form for an issuer gate
+// to match on. Nothing reads it yet. Each kind of identity has its own path,
+// so no SAN is a path prefix of another. See topoClientSPIFFEPath.
 func buildTopoClientCertificate(
 	cluster *multigresv1alpha1.MultigresCluster,
 	scheme *runtime.Scheme,
+	trustDomain string,
 ) (*unstructured.Unstructured, error) {
 	roots, err := topology.ForCluster(cluster)
 	if err != nil {
@@ -190,8 +198,11 @@ func buildTopoClientCertificate(
 		SecretName: multigresv1alpha1.TopoClientCertSecretName(cluster.Name),
 		CommonName: commonName,
 		// A client credential is verified by its subject, not by name, so it
-		// carries no SANs.
+		// carries no DNS SANs.
 		DNSNames: []any{},
+		URIs: []any{
+			certs.SPIFFEURI(trustDomain, topoClientSPIFFEPath(cluster)),
+		},
 		Usages: []any{
 			"digital signature",
 			"key encipherment",
@@ -201,9 +212,33 @@ func buildTopoClientCertificate(
 	})
 }
 
+// spiffeSafeSegment matches the characters a SPIFFE ID path segment may hold.
+var spiffeSafeSegment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// topoClientSPIFFEPath returns the SPIFFE path for the cluster's topology
+// client identity. A cluster with a project ref gets project/<ref> when the ref
+// is a valid SPIFFE path segment, and encoded-project/<lowercase hex of the ref>
+// otherwise, because a SPIFFE path segment allows no percent-encoding and no
+// "." or ".." segment. The two forms cannot collide, since their first
+// segments differ and hex is one to one. A cluster without a project ref gets
+// cluster/<namespace>/<name>, which always has two segments after cluster/
+// and so cannot overlap the project path spaces. That path uses the real
+// namespace and name even when the certificate CN is the hashed fallback root.
+func topoClientSPIFFEPath(cluster *multigresv1alpha1.MultigresCluster) string {
+	if ref := cluster.Annotations[metadata.AnnotationProjectRef]; ref != "" {
+		if spiffeSafeSegment.MatchString(ref) && ref != "." && ref != ".." {
+			return "project/" + ref
+		}
+		return "encoded-project/" + hex.EncodeToString([]byte(ref))
+	}
+	return "cluster/" + topology.EscapePathSegment(cluster.Namespace) + "/" +
+		topology.EscapePathSegment(cluster.Name)
+}
+
 // issuesTopoClientCert reports whether the operator issues the topology
-// client certificate and checks configured roots against the shortened
-// certificate prefix.
+// client certificate. It checks configured roots against the certificate
+// prefix when that prefix is shortened, and on a server whose authorization has
+// started, which grants nothing outside it.
 func (r *MultigresClusterReconciler) issuesTopoClientCert(
 	ctx context.Context,
 	cluster *multigresv1alpha1.MultigresCluster,
@@ -239,10 +274,12 @@ func (r *MultigresClusterReconciler) issuesTopoClientCert(
 	}
 	// Changing a saved root would abandon its existing keys.
 	// Reject roots outside the certificate prefix.
-	if roots == unbounded {
-		return true, nil
+	shortened := roots != unbounded
+	globalAuth, err := r.globalTopoAuthStarted(ctx, cluster, spec)
+	if err != nil {
+		return false, err
 	}
-	if !strings.HasPrefix(globalRoot, roots.KeyPrefix()) {
+	if (shortened || globalAuth) && !strings.HasPrefix(globalRoot+"/", roots.KeyPrefix()) {
 		return false, fmt.Errorf(
 			"configured topology root %q is outside certificate identity %q; set the global topology root to %q and migrate any existing topology data",
 			globalRoot,
@@ -254,13 +291,18 @@ func (r *MultigresClusterReconciler) issuesTopoClientCert(
 		cell.CellTemplate = cluster.Spec.EffectiveCellTemplate(cell.CellTemplate)
 		_, _, local, err := res.ResolveCell(ctx, cluster, &cell)
 		if err != nil {
+			// The Cell reconcile reports it, for a cluster not checked here.
+			if !shortened {
+				continue
+			}
 			return false, fmt.Errorf(
 				"resolving cell %q topology for certificate: %w",
 				cell.Name,
 				err,
 			)
 		}
-		if local == nil {
+		if local == nil || !shortened && (local.External == nil ||
+			!r.anyTopoAuthStarted(ctx, cluster.Namespace, local.External.Endpoints)) {
 			continue
 		}
 		var localRoot string
@@ -269,7 +311,7 @@ func (r *MultigresClusterReconciler) issuesTopoClientCert(
 		} else if local.External != nil {
 			localRoot = local.External.RootPath
 		}
-		if localRoot != "" && !strings.HasPrefix(localRoot, roots.KeyPrefix()) {
+		if localRoot != "" && !strings.HasPrefix(localRoot+"/", roots.KeyPrefix()) {
 			return false, fmt.Errorf(
 				"cell %q topology root %q is outside certificate identity %q; align the cell topology root and migrate any existing topology data",
 				cell.Name,
@@ -279,6 +321,30 @@ func (r *MultigresClusterReconciler) issuesTopoClientCert(
 		}
 	}
 	return true, nil
+}
+
+// globalTopoAuthStarted reports whether authorization has started on the
+// cluster's own or referenced global topology server.
+func (r *MultigresClusterReconciler) globalTopoAuthStarted(
+	ctx context.Context,
+	cluster *multigresv1alpha1.MultigresCluster,
+	spec *multigresv1alpha1.GlobalTopoServerSpec,
+) (bool, error) {
+	if spec.External != nil {
+		return r.anyTopoAuthStarted(ctx, cluster.Namespace, spec.External.Endpoints), nil
+	}
+	existing, err := r.existingGlobalTopoServer(ctx, cluster)
+	return existing != nil && topology.AuthStarted(existing), err
+}
+
+func (r *MultigresClusterReconciler) anyTopoAuthStarted(
+	ctx context.Context,
+	namespace string,
+	endpoints []multigresv1alpha1.EndpointUrl,
+) bool {
+	return slices.ContainsFunc(
+		r.referencedTopoServers(ctx, namespace, endpoints), topology.AuthStarted,
+	)
 }
 
 // issuerName returns the cluster's configured cert-manager ClusterIssuer
@@ -340,7 +406,7 @@ func (r *MultigresClusterReconciler) reconcileCertificate(
 		// Secret brings its own trust, so a credential issued here would sit
 		// unused.
 		if issue {
-			topoClientCert, err := buildTopoClientCertificate(cluster, r.Scheme)
+			topoClientCert, err := buildTopoClientCertificate(cluster, r.Scheme, r.TrustDomain)
 			if err != nil {
 				r.markTopologyFailed(
 					ctx,

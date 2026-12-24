@@ -638,7 +638,7 @@ func TestBuildStatefulSet(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := BuildStatefulSet(tc.toposerver, tc.scheme)
+			got, err := BuildStatefulSet(tc.toposerver, tc.scheme, ClientListenerOpen)
 
 			if (err != nil) != tc.wantErr {
 				t.Errorf("BuildStatefulSet() error = %v, wantErr %v", err, tc.wantErr)
@@ -699,7 +699,7 @@ func TestBuildStatefulSetPlacementControls(t *testing.T) {
 		Spec: multigresv1alpha1.TopoServerSpec{Placement: placement},
 	}
 
-	got, err := BuildStatefulSet(toposerver, scheme)
+	got, err := BuildStatefulSet(toposerver, scheme, ClientListenerOpen)
 	if err != nil {
 		t.Fatalf("BuildStatefulSet() error = %v", err)
 	}

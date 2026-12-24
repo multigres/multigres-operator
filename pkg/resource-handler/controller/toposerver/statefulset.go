@@ -12,6 +12,7 @@ import (
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/resource-handler/controller/storage"
+	"github.com/multigres/multigres-operator/pkg/topology"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 	"github.com/multigres/multigres-operator/pkg/util/pvc"
 )
@@ -49,11 +50,27 @@ const (
 	TopoServerTLSCAFile = TopoServerTLSMountPath + "/ca.crt"
 )
 
+// ClientListener says which client certificates the etcd client listener accepts.
+type ClientListener int
+
+const (
+	// ClientListenerOpen accepts every certificate the topology CA signed.
+	ClientListenerOpen ClientListener = iota
+	// ClientListenerOperatorOnly accepts only the operator's administrator
+	// certificate, which fences tenants out while authorization is bootstrapped.
+	ClientListenerOperatorOnly
+	// ClientListenerAuthBlocked leaves out every authorization setting. It is
+	// for a server that has none yet while activation is blocked, so asking for
+	// authorization does not restart its members for nothing.
+	ClientListenerAuthBlocked
+)
+
 // BuildStatefulSet creates a StatefulSet for the TopoServer cluster.
 // Returns a deterministic StatefulSet based on the TopoServer spec.
 func BuildStatefulSet(
 	toposerver *multigresv1alpha1.TopoServer,
 	scheme *runtime.Scheme,
+	listener ClientListener,
 ) (*appsv1.StatefulSet, error) {
 	// Topo PVCs are only ever removed via the MultigresCluster deletion
 	// finalizer (handleDeletion), never via the StatefulSet's native
@@ -95,6 +112,26 @@ func BuildStatefulSet(
 	maintenanceEnv, err := buildMaintenanceEnv(maintenance)
 	if err != nil {
 		return nil, err
+	}
+
+	env := buildContainerEnv(
+		toposerver.Name,
+		toposerver.Namespace,
+		replicas,
+		headlessServiceName,
+		tlsEnabled,
+	)
+	env = append(env, maintenanceEnv...)
+	if tlsEnabled && topology.AuthManaged(toposerver) && listener != ClientListenerAuthBlocked {
+		env = append(
+			env,
+			corev1.EnvVar{Name: etcdPeerAllowedCN, Value: servingCommonName(toposerver)},
+		)
+		if listener == ClientListenerOperatorOnly {
+			env = append(env, corev1.EnvVar{
+				Name: etcdClientAllowedHostname, Value: adminBootstrapDNSName,
+			})
+		}
 	}
 
 	volumeMounts := []corev1.VolumeMount{
@@ -148,16 +185,10 @@ func BuildStatefulSet(
 				Spec: corev1.PodSpec{
 					Containers: []corev1.Container{
 						{
-							Name:      "etcd",
-							Image:     image,
-							Resources: resources,
-							Env: append(buildContainerEnv(
-								toposerver.Name,
-								toposerver.Namespace,
-								replicas,
-								headlessServiceName,
-								tlsEnabled,
-							), maintenanceEnv...),
+							Name:         "etcd",
+							Image:        image,
+							Resources:    resources,
+							Env:          env,
 							Ports:        buildContainerPorts(toposerver),
 							VolumeMounts: volumeMounts,
 							StartupProbe: &corev1.Probe{
