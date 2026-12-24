@@ -4,10 +4,13 @@
 package multigrescluster_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/multigres/multigres/go/common/topoclient"
+	"github.com/multigres/multigres/go/common/topoclient/memorytopo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,6 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/cluster-handler/controller/multigrescluster"
+	"github.com/multigres/multigres-operator/pkg/data-handler/multiadmin"
 	"github.com/multigres/multigres-operator/pkg/resolver"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 	nameutil "github.com/multigres/multigres-operator/pkg/util/name"
@@ -27,32 +32,46 @@ func TestMultigresCluster_Lifecycle(t *testing.T) {
 
 	t.Run("TableGroup Long Name Hashing", func(t *testing.T) {
 		t.Parallel()
-		k8sClient, _ := setupIntegration(t)
-		// Name length math: 25 (cluster) + 8 (db) + 25 (tg) + 2 (hyphens) = 60 chars.
+		// A name past the 63-character label limit is hashed:
+		// 25 (cluster) + 8 (db) + 25 (tg) + 2 hyphens.
 		longClusterName := "valid-cluster-name-123456" // 25 chars
 		longTGName := "valid-tg-name-12345678901"      // 25 chars
-		// Wait, we need > 63 chars to trigger hashing for labels.
-		// Let's use max allowed: 25 (cluster) + 30 (db) + 25 (tg) + 2 = 82 chars.
+
+		// Only the default tablegroup can be declared in the spec, so the
+		// long-named one comes from the sharding catalog.
+		topoServer, factory := memorytopo.NewServerAndFactory(t.Context())
+		t.Cleanup(func() { _ = topoServer.Close() })
+		k8sClient, _, _ := setupIntegrationCore(
+			t,
+			nil,
+			func(r *multigrescluster.MultigresClusterReconciler) {
+				r.CreateTopoStore = func(multigresv1alpha1.GlobalTopoServerRef) (topoclient.Store, error) {
+					return topoclient.NewWithFactory(
+						factory, "", []string{""}, topoclient.NewDefaultTopoConfig(),
+					), nil
+				}
+				r.ListDesiredTableGroups = func(context.Context, *multigresv1alpha1.MultigresCluster, string) ([]multiadmin.TableGroup, error) {
+					return []multiadmin.TableGroup{
+						{
+							ID:     1,
+							Name:   longTGName,
+							Shards: []string{"0-inf"},
+							State:  multiadmin.StateActive,
+						},
+					}, nil
+				}
+			},
+		)
 
 		cluster := &multigresv1alpha1.MultigresCluster{
-			ObjectMeta: metav1.ObjectMeta{Name: longClusterName, Namespace: testNamespace},
-			Spec: multigresv1alpha1.MultigresClusterSpec{
-				Databases: []multigresv1alpha1.DatabaseConfig{
-					{
-						Name:    "postgres",
-						Default: true,
-						TableGroups: []multigresv1alpha1.TableGroupConfig{
-							// Must provide the mandatory default one to pass "system catalog" validation
-							{Name: "default", Default: true},
-							// And the one that triggers length limit (Default: false to avoid "must be named default" rule)
-							{Name: multigresv1alpha1.TableGroupName(longTGName), Default: false},
-						},
-					},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      longClusterName,
+				Namespace: testNamespace,
+				Annotations: map[string]string{
+					multigresv1alpha1.AnnotationDynamicTableGroups: "true",
 				},
-				// We need a dummy cell for tablegroup validation to pass if it tries to resolve?
-				// Actually, TableGroups don't need cells if not defined inline?
-				// The error message might help: "unknown field Spec".
-				// Ah, DatabaseConfig has fields directly embedded or defined.
+			},
+			Spec: multigresv1alpha1.MultigresClusterSpec{
 				Cells: []multigresv1alpha1.CellConfig{{Name: "zone-a", ZoneID: "use1-az1"}},
 			},
 		}
@@ -75,7 +94,11 @@ func TestMultigresCluster_Lifecycle(t *testing.T) {
 		// We just want to wait for it to exist
 		found := false
 		for i := 0; i < 20; i++ {
-			err := k8sClient.Get(t.Context(), client.ObjectKey{Name: tgName, Namespace: testNamespace}, expectedTG)
+			err := k8sClient.Get(
+				t.Context(),
+				client.ObjectKey{Name: tgName, Namespace: testNamespace},
+				expectedTG,
+			)
 			if err == nil {
 				found = true
 				break
@@ -86,12 +109,19 @@ func TestMultigresCluster_Lifecycle(t *testing.T) {
 		}
 
 		if !found {
-			t.Errorf("Expected TableGroup %s to be created using hashing, but it was not found after timeout", tgName)
+			t.Errorf(
+				"Expected TableGroup %s to be created using hashing, but it was not found after timeout",
+				tgName,
+			)
 		}
 
 		// Ensure Cluster exists
 		fetchedCluster := &multigresv1alpha1.MultigresCluster{}
-		if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), fetchedCluster); err != nil {
+		if err := k8sClient.Get(
+			t.Context(),
+			client.ObjectKeyFromObject(cluster),
+			fetchedCluster,
+		); err != nil {
 			t.Error("Cluster should exist")
 		}
 	})
@@ -127,7 +157,9 @@ func TestMultigresCluster_Lifecycle(t *testing.T) {
 			Spec: appsv1.DeploymentSpec{
 				Replicas: ptr.To(resolver.DefaultAdminReplicas),
 				Selector: &metav1.LabelSelector{
-					MatchLabels: metadata.GetSelectorLabels(clusterLabels(t, "short-annot-bomb", "multiadmin", "")),
+					MatchLabels: metadata.GetSelectorLabels(
+						clusterLabels(t, "short-annot-bomb", "multiadmin", ""),
+					),
 				},
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{
@@ -234,7 +266,6 @@ func TestMultigresCluster_Lifecycle(t *testing.T) {
 		// Wait for v1
 		deploy := &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{
-
 				Name:            "mut-test-multiadmin",
 				Namespace:       testNamespace,
 				Labels:          clusterLabels(t, "mut-test", "multiadmin", ""),
@@ -243,7 +274,9 @@ func TestMultigresCluster_Lifecycle(t *testing.T) {
 			Spec: appsv1.DeploymentSpec{
 				Replicas: ptr.To(resolver.DefaultAdminReplicas),
 				Selector: &metav1.LabelSelector{
-					MatchLabels: metadata.GetSelectorLabels(clusterLabels(t, "mut-test", "multiadmin", "")),
+					MatchLabels: metadata.GetSelectorLabels(
+						clusterLabels(t, "mut-test", "multiadmin", ""),
+					),
 				},
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{
@@ -330,7 +363,11 @@ func TestMultigresCluster_Lifecycle(t *testing.T) {
 		}
 
 		// Update Image
-		if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster); err != nil {
+		if err := k8sClient.Get(
+			t.Context(),
+			client.ObjectKeyFromObject(cluster),
+			cluster,
+		); err != nil {
 			t.Fatal(err)
 		}
 		cluster.Spec.Images.Multiadmin = "admin:v2"
@@ -349,7 +386,9 @@ func TestMultigresCluster_Lifecycle(t *testing.T) {
 			Spec: appsv1.DeploymentSpec{
 				Replicas: ptr.To(resolver.DefaultAdminReplicas),
 				Selector: &metav1.LabelSelector{
-					MatchLabels: metadata.GetSelectorLabels(clusterLabels(t, "mut-test", "multiadmin", "")),
+					MatchLabels: metadata.GetSelectorLabels(
+						clusterLabels(t, "mut-test", "multiadmin", ""),
+					),
 				},
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{
@@ -435,5 +474,4 @@ func TestMultigresCluster_Lifecycle(t *testing.T) {
 			t.Errorf("Deployment failed to update to v2: %v", err)
 		}
 	})
-
 }

@@ -229,6 +229,28 @@ func TestCEL_MultigresCluster(t *testing.T) {
 			},
 			expectError: "cannot specify both 'spec' and 'shardTemplate'",
 		},
+		{
+			name: "Invalid Database: a non-default TableGroup",
+			cluster: &multigresv1alpha1.MultigresCluster{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "cel-non-default-tablegroup",
+					Namespace: testNamespace,
+				},
+				Spec: multigresv1alpha1.MultigresClusterSpec{
+					Databases: []multigresv1alpha1.DatabaseConfig{
+						{
+							Name:    "postgres",
+							Default: true,
+							TableGroups: []multigresv1alpha1.TableGroupConfig{
+								{Name: "default", Default: true},
+								{Name: "second"},
+							},
+						},
+					},
+				},
+			},
+			expectError: "only the default tablegroup can be declared in spec",
+		},
 	}
 
 	for _, tc := range tests {

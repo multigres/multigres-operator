@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -23,12 +25,14 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 )
 
 const (
 	// DefaultIssuerName is the cert-manager ClusterIssuer used when a caller
 	// does not name one.
-	DefaultIssuerName = "supabase-issuer"
+	DefaultIssuerName = multigresv1alpha1.DefaultIssuerName
 
 	// Duration is the certificate duration (5 years), matching non-HA projects.
 	Duration = "44640h0m0s"
@@ -39,6 +43,10 @@ const (
 
 	// FieldOwner is the server-side apply field manager for owned Certificates.
 	FieldOwner = "multigres-operator"
+
+	// DefaultTrustDomain is the SPIFFE trust domain used in URI SANs when the
+	// operator is not given one.
+	DefaultTrustDomain = "multigres.local"
 
 	// MaxCommonNameBytes is the X.509 upper bound for the CN attribute
 	// (RFC 5280 ub-common-name). cert-manager's webhook rejects longer CNs.
@@ -59,8 +67,44 @@ type Spec struct {
 	SecretName string
 	CommonName string
 	DNSNames   []any
+	// URIs are the URI SANs. Omitted from the spec when empty.
+	URIs       []any
 	Usages     []any
 	IssuerName string
+}
+
+// ValidateTrustDomain reports whether trustDomain is a valid SPIFFE trust
+// domain name. It must be at most 255 characters of lowercase letters, digits,
+// ".", "-" and "_", so a scheme, path, port or uppercase letter is rejected.
+// An empty label is rejected too, because x509 cannot parse a URI SAN with one.
+func ValidateTrustDomain(trustDomain string) error {
+	if trustDomain == "" {
+		return errors.New("trust domain is empty")
+	}
+	if len(trustDomain) > 255 {
+		return fmt.Errorf("trust domain is %d characters, at most 255 allowed", len(trustDomain))
+	}
+	for _, c := range trustDomain {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '-' && c != '_' {
+			return fmt.Errorf(
+				"trust domain %q has character %q; allowed are a-z, 0-9, '.', '-' and '_'",
+				trustDomain, c,
+			)
+		}
+	}
+	if slices.Contains(strings.Split(trustDomain, "."), "") {
+		return fmt.Errorf("trust domain %q has an empty label", trustDomain)
+	}
+	return nil
+}
+
+// SPIFFEURI returns spiffe://<trustDomain>/<path>, falling back to
+// DefaultTrustDomain when trustDomain is empty.
+func SPIFFEURI(trustDomain, path string) string {
+	if trustDomain == "" {
+		trustDomain = DefaultTrustDomain
+	}
+	return "spiffe://" + trustDomain + "/" + path
 }
 
 // Build constructs an unstructured cert-manager Certificate in the owner's
@@ -70,27 +114,35 @@ func Build(
 	scheme *runtime.Scheme,
 	spec Spec,
 ) (*unstructured.Unstructured, error) {
-	cert := &unstructured.Unstructured{}
-	cert.SetGroupVersionKind(GVK)
-	cert.SetName(spec.Name)
-	cert.SetNamespace(owner.GetNamespace())
-
+	cert := BuildShared(owner.GetNamespace(), spec)
 	if err := ctrl.SetControllerReference(owner, cert, scheme); err != nil {
 		return nil, fmt.Errorf("failed to set controller reference: %w", err)
 	}
+	return cert, nil
+}
+
+// BuildShared constructs an unstructured cert-manager Certificate in
+// namespace with no owner reference, for a Certificate shared by resources in
+// other namespaces. A namespaced owner cannot own an object elsewhere, so the
+// caller is responsible for its lifecycle.
+func BuildShared(namespace string, spec Spec) *unstructured.Unstructured {
+	cert := &unstructured.Unstructured{}
+	cert.SetGroupVersionKind(GVK)
+	cert.SetName(spec.Name)
+	cert.SetNamespace(namespace)
 
 	issuer := spec.IssuerName
 	if issuer == "" {
 		issuer = DefaultIssuerName
 	}
 
-	cert.Object["spec"] = map[string]any{
+	certSpec := map[string]any{
 		"secretName": spec.SecretName,
 		"dnsNames":   spec.DNSNames,
 		"duration":   Duration,
 		"literalSubject": fmt.Sprintf(
 			LiteralSubjectTemplate,
-			TruncateCommonName(spec.CommonName),
+			escapeSubjectValue(TruncateCommonName(spec.CommonName)),
 		),
 		"issuerRef": map[string]any{
 			"name":  issuer,
@@ -103,8 +155,11 @@ func Build(
 		},
 		"usages": spec.Usages,
 	}
-
-	return cert, nil
+	if len(spec.URIs) != 0 {
+		certSpec["uris"] = spec.URIs
+	}
+	cert.Object["spec"] = certSpec
+	return cert
 }
 
 // TruncateCommonName returns cn unchanged when it fits the X.509 CN limit.
@@ -117,6 +172,26 @@ func TruncateCommonName(cn string) string {
 	sum := sha256.Sum256([]byte(cn))
 	suffix := "-" + hex.EncodeToString(sum[:4])
 	return cn[:MaxCommonNameBytes-len(suffix)] + suffix
+}
+
+// escapeSubjectValue escapes an attribute value for a literal subject, per RFC
+// 4514 section 2.4. Unescaped, a "+" or "," in a common name starts another
+// attribute, so a project ref could name someone else's CN.
+func escapeSubjectValue(value string) string {
+	var b strings.Builder
+	for i := range len(value) {
+		switch c := value[i]; {
+		case c == 0:
+			b.WriteString(`\00`)
+			continue
+		case strings.IndexByte(`"+,;<>\`, c) >= 0,
+			c == '#' && i == 0,
+			c == ' ' && (i == 0 || i == len(value)-1):
+			b.WriteByte('\\')
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
 }
 
 // List lists cert-manager Certificates in a namespace. When the cert-manager

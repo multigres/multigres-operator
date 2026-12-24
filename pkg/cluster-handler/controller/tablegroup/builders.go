@@ -50,6 +50,13 @@ func BuildShard(
 		}
 		annotations[multigresv1alpha1.AnnotationTableGroupID] = id
 	}
+	// A foreign tablegroup's Shard is marked foreign too.
+	if multigresv1alpha1.IsForeignTableGroup(tg) {
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[multigresv1alpha1.AnnotationForeignTableGroup] = "true"
+	}
 
 	shardCR := &multigresv1alpha1.Shard{
 		ObjectMeta: metav1.ObjectMeta{

@@ -78,6 +78,8 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(self.mode) == has(oldSelf.mode) && (!has(self.mode) || self.mode == oldSelf.mode)",message="mode is immutable and can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode != 'lite' || size(self.cells) == 1",message="lite mode requires exactly one cluster cell"
 // +kubebuilder:validation:XValidation:rule="!has(self.postgresProxy) || !has(self.postgresProxy.tlsOffload) || !self.postgresProxy.tlsOffload || (has(self.certCommonName) && size(self.certCommonName) > 0)",message="postgresProxy.tlsOffload requires certCommonName"
+// +kubebuilder:validation:XValidation:rule="!has(self.globalTopoServer) || !has(self.globalTopoServer.auth) || !self.globalTopoServer.auth.enabled || (has(self.topoTLS) && has(self.topoTLS.enabled) && self.topoTLS.enabled)",message="managed authorization requires topology TLS"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.globalTopoServer) || !has(oldSelf.globalTopoServer.auth) || !oldSelf.globalTopoServer.auth.enabled || (has(self.globalTopoServer) && ((has(self.globalTopoServer.auth) && self.globalTopoServer.auth.enabled) || has(self.globalTopoServer.external)))",message="managed authorization cannot be disabled unless moving to an external topology server"
 type MultigresClusterSpec struct {
 	// Mode selects how the cluster runs. Empty runs multigateway Deployments,
 	// multiorch and a cohort of pool pods per shard. "lite" runs one pod that
@@ -542,11 +544,16 @@ type DatabaseConfig struct {
 	// +optional
 	Default bool `json:"default,omitempty"`
 
-	// TableGroups is a list of table groups.
+	// TableGroups declares the database's table groups. Only the default
+	// table group can be declared here: the gateway routes every statement
+	// to it, and tables can only be placed in table groups the sharding
+	// catalog holds. Other table groups are created with CREATE TABLEGROUP on
+	// a cluster annotated multigres.com/dynamic-tablegroups: "true".
 	// +optional
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:XValidation:rule="self.filter(x, has(x.default) && x.default).size() == 1",message="every database must have exactly one tablegroup marked as default"
+	// +kubebuilder:validation:XValidation:rule="self.all(tg, tg.name == 'default')",message="only the default tablegroup can be declared in spec; create other tablegroups with CREATE TABLEGROUP on a cluster with the multigres.com/dynamic-tablegroups annotation"
 	// +kubebuilder:validation:MaxItems=20
 	TableGroups []TableGroupConfig `json:"tablegroups,omitempty"`
 

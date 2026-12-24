@@ -25,7 +25,7 @@ import (
 
 // These tests launch disposable local etcd processes, never a configured
 // Kubernetes cluster. Prefer the same binary as envtest when available.
-func startMaintenanceEtcd(t *testing.T) (*memberClients, []string) {
+func etcdBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(os.Getenv("KUBEBUILDER_ASSETS"), "etcd")
 	if _, err := os.Stat(binary); err != nil {
@@ -35,22 +35,29 @@ func startMaintenanceEtcd(t *testing.T) (*memberClients, []string) {
 			t.Fatal("integration test requires etcd or KUBEBUILDER_ASSETS")
 		}
 	}
-	allocateURL := func() string {
-		t.Helper()
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		url := "http://" + listener.Addr().String()
-		if err := listener.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return url
+	return binary
+}
+
+func freeLocalAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return address
+}
+
+func startMaintenanceEtcd(t *testing.T) (*memberClients, []string) {
+	t.Helper()
+	binary := etcdBinary(t)
 	endpoints, peers, cluster := make([]string, 3), make([]string, 3), make([]string, 3)
 	for i := range endpoints {
-		endpoints[i] = allocateURL()
-		peers[i] = allocateURL()
+		endpoints[i] = "http://" + freeLocalAddress(t)
+		peers[i] = "http://" + freeLocalAddress(t)
 		cluster[i] = fmt.Sprintf("member-%d=%s", i, peers[i])
 	}
 	for i := range endpoints {

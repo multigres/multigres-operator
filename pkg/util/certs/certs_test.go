@@ -2,9 +2,20 @@ package certs
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"fmt"
+	"math/big"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-ldap/ldap/v3"
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -65,6 +76,43 @@ func TestBuildDefaultsIssuer(t *testing.T) {
 	}
 }
 
+func TestValidateTrustDomain(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		trustDomain string
+		wantErr     bool
+	}{
+		"default":          {trustDomain: DefaultTrustDomain},
+		"all allowed":      {trustDomain: "prod_1.example-corp.org"},
+		"at the limit":     {trustDomain: strings.Repeat("a", 255)},
+		"empty":            {wantErr: true},
+		"too long":         {trustDomain: strings.Repeat("a", 256), wantErr: true},
+		"uppercase":        {trustDomain: "Example.org", wantErr: true},
+		"scheme":           {trustDomain: "spiffe://example.org", wantErr: true},
+		"path":             {trustDomain: "example.org/ns", wantErr: true},
+		"port":             {trustDomain: "example.org:8443", wantErr: true},
+		"space":            {trustDomain: "example org", wantErr: true},
+		"non-ascii letter": {trustDomain: "exämple.org", wantErr: true},
+		"percent encoding": {trustDomain: "example%2Eorg", wantErr: true},
+		"trailing dot":     {trustDomain: "example.org.", wantErr: true},
+		"leading dot":      {trustDomain: ".example.org", wantErr: true},
+		"empty label":      {trustDomain: "example..org", wantErr: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateTrustDomain(tc.trustDomain)
+			if (err != nil) != tc.wantErr {
+				t.Errorf(
+					"ValidateTrustDomain(%q) error = %v, wantErr %v",
+					tc.trustDomain, err, tc.wantErr,
+				)
+			}
+		})
+	}
+}
+
 func TestTruncateCommonName(t *testing.T) {
 	short := strings.Repeat("a", MaxCommonNameBytes)
 	if got := TruncateCommonName(short); got != short {
@@ -115,6 +163,106 @@ func fakeClient(t *testing.T, objs ...client.Object) client.Client {
 	listGVK.Kind += "List"
 	scheme.AddKnownTypeWithName(listGVK, &unstructured.UnstructuredList{})
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+}
+
+func TestLiteralSubjectKeepsCommonName(t *testing.T) {
+	t.Parallel()
+
+	// verbatim says the common name must reach the literal subject unescaped,
+	// so that Certificates issued before escaping existed are not reissued.
+	tests := map[string]struct {
+		commonName string
+		want       string
+		verbatim   bool
+	}{
+		"project root":       {commonName: "/multigres/proj_1", verbatim: true},
+		"percent encoding":   {commonName: "/multigres/a%2Cb%20c", verbatim: true},
+		"equals sign":        {commonName: "/multigres/a=b", verbatim: true},
+		"inner space and #":  {commonName: "a b#c", verbatim: true},
+		"service name":       {commonName: "multipooler.c.ns.svc.cluster.local", verbatim: true},
+		"second CN":          {commonName: "/multigres/a+CN=multigres-operator"},
+		"CN root":            {commonName: "/multigres/a+CN=root"},
+		"plus":               {commonName: "/multigres/a+b"},
+		"comma":              {commonName: "/multigres/a,CN=root"},
+		"other specials":     {commonName: `a"b;c<d>e\f`},
+		"leading #":          {commonName: "#0500"},
+		"surrounding spaces": {commonName: " a "},
+		"single space":       {commonName: " "},
+		"escaped after truncation": {
+			commonName: strings.Repeat("+", MaxCommonNameBytes+1),
+			want:       TruncateCommonName(strings.Repeat("+", MaxCommonNameBytes+1)),
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			want := tc.want
+			if want == "" {
+				want = tc.commonName
+			}
+			cert := BuildShared("ns", Spec{Name: "c", SecretName: "c", CommonName: tc.commonName})
+			subject, _, err := unstructured.NestedString(cert.Object, "spec", "literalSubject")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.verbatim && subject != fmt.Sprintf(LiteralSubjectTemplate, tc.commonName) {
+				t.Errorf("literalSubject = %q, want the common name verbatim", subject)
+			}
+			if got := issuedCommonNames(t, subject); !slices.Equal(got, []string{want}) {
+				t.Errorf("literalSubject %q issues CNs %q, want only %q", subject, got, want)
+			}
+		})
+	}
+}
+
+// issuedCommonNames returns every CN in a certificate issued for subject.
+// cert-manager reads literalSubject with ldap.ParseDN too.
+func issuedCommonNames(t *testing.T, subject string) []string {
+	t.Helper()
+	dn, err := ldap.ParseDN(subject)
+	if err != nil {
+		t.Fatalf("ParseDN(%q) error = %v", subject, err)
+	}
+	oids := map[string]asn1.ObjectIdentifier{
+		"C": {2, 5, 4, 6}, "ST": {2, 5, 4, 8}, "L": {2, 5, 4, 7},
+		"O": {2, 5, 4, 10}, "CN": {2, 5, 4, 3},
+	}
+	var sequence pkix.RDNSequence
+	for _, rdn := range slices.Backward(dn.RDNs) {
+		var set pkix.RelativeDistinguishedNameSET
+		for _, attribute := range rdn.Attributes {
+			set = append(set, pkix.AttributeTypeAndValue{
+				Type: oids[attribute.Type], Value: attribute.Value,
+			})
+		}
+		sequence = append(sequence, set)
+	}
+	raw, err := asn1.Marshal(sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), RawSubject: raw, NotAfter: time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, name := range issued.Subject.Names {
+		if name.Type.Equal(oids["CN"]) {
+			names = append(names, fmt.Sprint(name.Value))
+		}
+	}
+	return names
 }
 
 func TestKeepSets(t *testing.T) {
@@ -427,5 +575,22 @@ func TestApplyOneCreates(t *testing.T) {
 		got,
 	); err != nil {
 		t.Fatalf("expected Certificate to be created, got error %v", err)
+	}
+}
+
+func TestBuildSharedHasNoOwnerAndOmitsEmptyURIs(t *testing.T) {
+	cert := BuildShared("operator-ns", Spec{Name: "c", SecretName: "s", CommonName: "cn"})
+	if cert.GetNamespace() != "operator-ns" || len(cert.GetOwnerReferences()) != 0 {
+		t.Fatalf("namespace=%q owners=%v", cert.GetNamespace(), cert.GetOwnerReferences())
+	}
+	if _, found, _ := unstructured.NestedSlice(cert.Object, "spec", "uris"); found {
+		t.Fatal("uris present although none were requested")
+	}
+	cert = BuildShared("operator-ns", Spec{
+		Name: "c", SecretName: "s", CommonName: "cn", URIs: []any{SPIFFEURI("", "cp/x")},
+	})
+	uris, _, _ := unstructured.NestedSlice(cert.Object, "spec", "uris")
+	if len(uris) != 1 || uris[0] != "spiffe://"+DefaultTrustDomain+"/cp/x" {
+		t.Fatalf("uris = %v", uris)
 	}
 }

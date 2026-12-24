@@ -61,6 +61,7 @@ var (
 	rpc     *rpcclient.FakeClient
 	topo    *topoRegistry
 	poolers *poolerSim
+	catalog *catalogSim
 )
 
 // Boot brings up envtest and the manager. The returned function tears both down
@@ -152,6 +153,7 @@ func register(ctx context.Context, mgr manager.Manager, s *ctrltest.Suite) error
 
 	rpc = rpcclient.NewFakeClient()
 	topo = newTopoRegistry(ctx)
+	catalog = newCatalogSim()
 
 	// The pooler fake runs for the life of the suite, across every namespace,
 	// because the manager it feeds is also suite-wide.
@@ -192,6 +194,8 @@ func register(ctx context.Context, mgr manager.Manager, s *ctrltest.Suite) error
 		},
 		APIReader:       mgr.GetAPIReader(),
 		CreateTopoStore: topo.ForClusterRef,
+		// The sharding catalog a case writes to, in place of multiadmin.
+		ListDesiredTableGroups: catalog.list,
 		// One single-member etcd per address, as topoRegistry models it, named
 		// after nothing the operator manages. Left unstubbed, this dials a real
 		// etcd and the managed global TopoServer is never retired after a move.
@@ -252,9 +256,13 @@ func register(ctx context.Context, mgr manager.Manager, s *ctrltest.Suite) error
 	}
 
 	topoServer := &toposervercontroller.TopoServerReconciler{
-		Client:   s.Ops.For("toposerver", base),
-		Scheme:   mgr.GetScheme(),
-		Recorder: loggingRecorder{mgr.GetEventRecorderFor("toposerver-controller"), "toposerver"},
+		Client: s.Ops.For("toposerver", base),
+		Scheme: mgr.GetScheme(),
+		Recorder: loggingRecorder{
+			mgr.GetEventRecorderFor("toposerver-controller"),
+			"toposerver",
+		},
+		OperatorNamespace: OperatorNamespace,
 		// Maintenance never dials a real etcd in this suite; a case that
 		// enables it registers a simulator with c.EtcdSim.
 		MaintenanceClientFactory: etcdSimFactory,
