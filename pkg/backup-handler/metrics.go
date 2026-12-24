@@ -8,6 +8,33 @@ import (
 )
 
 var (
+	// ScheduleLastSuccess is the completion time of the newest successful
+	// attempt per schedule and shard.
+	ScheduleLastSuccess = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "multigres_backup_schedule_last_success_timestamp_seconds",
+			Help: "Completion time of the newest successful scheduled backup attempt.",
+		},
+		[]string{"namespace", "cluster", "database", "tablegroup", "shard", "schedule"},
+	)
+	// ScheduleRunsMissed counts runs that could not start within
+	// startingDeadlineSeconds.
+	ScheduleRunsMissed = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "multigres_backup_schedule_runs_missed_total",
+			Help: "Scheduled backup runs missed because they could not start in time.",
+		},
+		[]string{"namespace", "schedule"},
+	)
+	// ScheduleRunsSkipped counts runs skipped because an unfinished backup of
+	// the same or a stronger type already covered the window.
+	ScheduleRunsSkipped = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "multigres_backup_schedule_runs_skipped_total",
+			Help: "Scheduled backup runs skipped because an equal or stronger backup was unfinished.",
+		},
+		[]string{"namespace", "schedule"},
+	)
 	// AttemptsTotal counts finished attempts.
 	AttemptsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -36,6 +63,9 @@ var (
 
 func init() {
 	metrics.Registry.MustRegister(
+		ScheduleLastSuccess,
+		ScheduleRunsMissed,
+		ScheduleRunsSkipped,
 		AttemptsTotal,
 		AttemptDuration,
 		PendingDuration,
