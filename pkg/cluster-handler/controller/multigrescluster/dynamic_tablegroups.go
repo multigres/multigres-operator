@@ -61,6 +61,9 @@ import (
 //     it is visible whether or not the catalog is being read.
 //   - A tablegroup whose shard the catalog binds to an external PostgreSQL is
 //     provisioned as one pooler-only Shard instead; see foreign_tablegroups.go.
+//     A provisioned TableGroup keeps the kind it was provisioned as: one the
+//     catalog lists as the other kind is reported (foreignMismatch), never
+//     converted.
 //   - A failed read adds nothing and removes nothing.
 
 // multiadminHTTPTimeout bounds one desired-list read.
@@ -395,6 +398,10 @@ func planDesiredTableGroups(
 		current := existing[TableGroupName(cluster.Name, db.Name, multigresv1alpha1.TableGroupName(want.Name))]
 		if isDynamic(current) && multigresv1alpha1.TableGroupIDOf(current) == want.ID &&
 			!tgDraining(current) {
+			if msg := foreignMismatch(current, want); msg != "" {
+				plan.problems = append(plan.problems,
+					fmt.Sprintf("%s/%s (id %d): %s", db.Name, want.Name, want.ID, msg))
+			}
 			continue // this incarnation exists
 		}
 		if current == nil {

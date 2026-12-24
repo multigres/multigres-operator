@@ -14,6 +14,30 @@ import (
 // nothing else. The TableGroup is otherwise shaped like any dynamic one, from
 // the database's default tablegroup.
 
+// foreignMismatch returns why a provisioned TableGroup does not match how the
+// catalog says its tablegroup is served, or "" when it matches. The catalog
+// fixes whether a tablegroup is foreign when the tablegroup is created, so a
+// mismatch comes from what read the catalog: an operator that did not know
+// foreign tablegroups provisioned a foreign one with its own PostgreSQL (one
+// from before this release, or a rollback to one), or a multiadmin that
+// predates foreign tablegroups lists no connections. The mismatch is only
+// reported. Converting a managed TableGroup would delete its PostgreSQL, and a
+// foreign one stays as it is.
+func foreignMismatch(current *multigresv1alpha1.TableGroup, want multiadmin.TableGroup) string {
+	switch foreign := multigresv1alpha1.IsForeignTableGroup(current); {
+	case want.Foreign && !foreign:
+		return "the catalog lists it as foreign, but it was provisioned with its own " +
+			"PostgreSQL, so its poolers do not serve the external database; " +
+			"the operator does not convert it"
+	case !want.Foreign && foreign:
+		return "it was provisioned as foreign, but the catalog lists no connection for it; " +
+			"it is kept as foreign. A multiadmin that predates foreign tablegroups lists " +
+			"no connections, and new foreign tablegroups would then be provisioned with " +
+			"their own PostgreSQL"
+	}
+	return ""
+}
+
 // foreignPlacement says where the one pooler of a foreign tablegroup runs.
 type foreignPlacement struct {
 	pool multigresv1alpha1.PoolName
