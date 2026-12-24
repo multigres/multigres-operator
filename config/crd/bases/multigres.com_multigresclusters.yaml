@@ -12471,6 +12471,19 @@ spec:
                     - Delete
                     type: string
                 type: object
+              reservedInactivityTimeout:
+                description: |-
+                  ReservedInactivityTimeout sets multipooler's
+                  --connpool-user-reserved-inactivity-timeout. Multipooler can close a
+                  reserved connection that goes this long without a new client statement,
+                  both inside and outside transactions, even while a statement is running.
+                  Accepted values range from 1s through 168h (7 days), inclusive.
+                  When unset, the operator passes 24h when building the pod.
+                pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$
+                type: string
+                x-kubernetes-validations:
+                - message: reservedInactivityTimeout must be between 1s and 168h inclusive
+                  rule: duration(self) >= duration('1s') && duration(self) <= duration('168h')
               templateDefaults:
                 description: |-
                   TemplateDefaults defines the default templates to use for components

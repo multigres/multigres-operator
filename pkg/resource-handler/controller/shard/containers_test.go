@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
@@ -71,6 +72,7 @@ func TestBuildMultipoolerContainer(t *testing.T) {
 					"--pg-port=5432",
 					"--log-level=info",
 					"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+					"--connpool-user-reserved-inactivity-timeout=24h0m0s",
 				},
 				Ports:     buildMultipoolerContainerPorts(),
 				Resources: corev1.ResourceRequirements{},
@@ -179,6 +181,7 @@ func TestBuildMultipoolerContainer(t *testing.T) {
 					"--pg-port=5432",
 					"--log-level=info",
 					"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+					"--connpool-user-reserved-inactivity-timeout=24h0m0s",
 				},
 				Ports:     buildMultipoolerContainerPorts(),
 				Resources: corev1.ResourceRequirements{},
@@ -296,6 +299,7 @@ func TestBuildMultipoolerContainer(t *testing.T) {
 					"--pg-port=5432",
 					"--log-level=info",
 					"--grpc-server-keepalive-enforcement-policy-permit-without-stream=true",
+					"--connpool-user-reserved-inactivity-timeout=24h0m0s",
 				},
 				Ports: buildMultipoolerContainerPorts(),
 				Resources: corev1.ResourceRequirements{
@@ -2116,5 +2120,38 @@ func TestBuildMultipoolerContainer_TableGroupID(t *testing.T) {
 	shard.Annotations = map[string]string{multigresv1alpha1.AnnotationTableGroupID: "7"}
 	if got := idArgs(); len(got) != 1 || got[0] != "--tablegroup-id=7" {
 		t.Errorf("got %v, want [--tablegroup-id=7]", got)
+	}
+}
+
+func TestMultipoolerReservedInactivityTimeoutArg(t *testing.T) {
+	const flag = "--connpool-user-reserved-inactivity-timeout="
+	tests := map[string]struct {
+		timeout *metav1.Duration
+		want    string
+	}{
+		"unset uses operator default": {want: flag + "24h0m0s"},
+		"explicit value": {
+			timeout: &metav1.Duration{Duration: 90 * time.Second},
+			want:    flag + "1m30s",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pool := &multigresv1alpha1.Shard{
+				ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "default"},
+				Spec: multigresv1alpha1.ShardSpec{
+					DatabaseName: "postgres", TableGroupName: "default", ShardName: "0-inf",
+					ReservedInactivityTimeout: tc.timeout,
+				},
+			}
+			poolSpec := multigresv1alpha1.PoolSpec{Cells: []multigresv1alpha1.CellName{"zone1"}}
+			assert.Contains(t,
+				buildMultipoolerContainer(pool, poolSpec, "primary", "zone1", "id").Args, tc.want)
+
+			lite := newTestLiteShard()
+			lite.Spec.ReservedInactivityTimeout = tc.timeout
+			assert.Contains(t,
+				buildLiteContainer(lite, newTestPoolSpec(), "main", "z1", "p-test").Args, tc.want)
+		})
 	}
 }

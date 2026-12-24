@@ -88,6 +88,7 @@ func BuildShard(
 			InternalTLS:               tg.Spec.InternalTLS,
 			Observability:             tg.Spec.Observability,
 			LogLevels:                 tg.Spec.LogLevels,
+			ReservedInactivityTimeout: tg.Spec.ReservedInactivityTimeout,
 			Backup:                    shardSpec.Backup,
 			TopologyPruning:           tg.Spec.TopologyPruning,
 			DurabilityPolicy:          tg.Spec.DurabilityPolicy,
