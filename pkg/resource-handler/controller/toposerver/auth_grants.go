@@ -110,7 +110,9 @@ func discoverEtcdGrants(
 			matchedCells[client.ObjectKeyFromObject(cell)] = true
 		}
 
-		reason, err := addClusterGrants(ctx, reader, ts, cluster, clusterCells, grants)
+		reason, err := addClusterGrants(
+			ctx, reader, ts, cluster, clusterCells, grants, grantsPartially(ts, tolerate),
+		)
 		if err != nil {
 			refusal, err := configRefusal(tolerate, key, err)
 			if err != nil {
@@ -183,11 +185,21 @@ func finalizeGrants(grants map[string]*etcdIdentityGrant) []etcdIdentityGrant {
 	return result
 }
 
+// grantsPartially reports whether a cluster with a pending Cell that does not
+// resolve still gets its other roots. Activation removes everything a refused
+// cluster had, so refusing it outright would lock out its running pods. An
+// active server leaves such a cluster's access as it is instead.
+func grantsPartially(ts *api.TopoServer, tolerate bool) bool {
+	return tolerate && !ts.Status.AuthEnabled
+}
+
 // addClusterGrants adds the grants cluster needs on ts. A cluster that
 // references ts without a project reference, or with a root outside its
 // project prefix, gets none and comes back with the reason it is refused, so
 // such a root is never granted, cached or tracked. Errors in the cluster's own
 // configuration come back as a clusterConfigError, before any grant is added.
+// The exception is a pending Cell that does not resolve when partial is set. The
+// other roots are granted then, and the error says so.
 func addClusterGrants(
 	ctx context.Context,
 	reader client.Reader,
@@ -195,6 +207,7 @@ func addClusterGrants(
 	cluster *api.MultigresCluster,
 	clusterCells []*api.Cell,
 	grants map[string]*etcdIdentityGrant,
+	partial bool,
 ) (refusal string, err error) {
 	reads := &readFailureRecorder{Reader: reader}
 	res := resolver.NewResolver(reads, cluster.Namespace)
@@ -259,14 +272,19 @@ func addClusterGrants(
 			fmt.Errorf("resolving cluster %s topology: %w", cluster.Name, globalErr),
 		)
 	}
+	var pendingErr error
 	for _, resolved := range resolvedCells {
 		if resolved.err != nil {
-			return "", reads.configError(fmt.Errorf(
+			pendingErr = fmt.Errorf(
 				"resolving cluster %s cell topology: %w",
 				cluster.Name,
 				resolved.err,
-			))
+			)
+			break
 		}
+	}
+	if pendingErr != nil && !partial {
+		return "", &clusterConfigError{err: pendingErr}
 	}
 	if !topology.HasProjectRef(cluster) {
 		return missingProjectRefReason, nil
@@ -297,8 +315,8 @@ func addClusterGrants(
 		project.paths = append(project.paths, ts.Spec.Etcd.RootPath)
 	}
 	for _, cell := range clusterCells {
-		if err := project.addCell(ts, cell); err != nil {
-			return "", &clusterConfigError{err: err}
+		if err := project.addCell(ctx, reads, ts, cell); err != nil {
+			return "", reads.configError(err)
 		}
 	}
 	for _, resolved := range resolvedCells {
@@ -315,7 +333,10 @@ func addClusterGrants(
 			}
 		}
 	}
-	return project.commit(), nil
+	if refusal := project.commit(); refusal != "" || pendingErr == nil {
+		return refusal, nil
+	}
+	return "", &clusterConfigError{err: pendingErr, partial: len(project.paths) > 0}
 }
 
 func grantDiscoveryObjects(
@@ -750,7 +771,9 @@ func externalLocal(local *api.LocalTopoServerSpec) *api.ExternalTopoServerSpec {
 	return local.External
 }
 
-func (p *projectGrants) addCell(ts *api.TopoServer, cell *api.Cell) error {
+func (p *projectGrants) addCell(
+	ctx context.Context, reader client.Reader, ts *api.TopoServer, cell *api.Cell,
+) error {
 	global := cell.Spec.GlobalTopoServer
 	matchesGlobal := topology.EndpointMatchesTopoServer(ts, cell.Namespace, global.Address)
 	local := cell.Spec.TopoServer
@@ -762,9 +785,14 @@ func (p *projectGrants) addCell(ts *api.TopoServer, cell *api.Cell) error {
 		// after the parent has switched to custom credentials on the destination.
 		secretName := api.TopoClientCertSecretName(p.cluster.Name)
 		operatorCredential = global.CASecret == secretName &&
-			global.ClientCertSecret == secretName &&
-			(operatorCredential || (matchesGlobal || matchesLocal || ownsLocal) &&
-				p.usedSourceCredential(ts))
+			global.ClientCertSecret == secretName
+		if operatorCredential && !api.OperatorIssuesTopoClientCert(p.cluster) &&
+			(matchesGlobal || matchesLocal || ownsLocal) {
+			var err error
+			if operatorCredential, err = p.usedSourceCredential(ctx, reader, ts); err != nil {
+				return err
+			}
+		}
 	}
 	if matchesGlobal {
 		if err := p.add(global.RootPath, operatorCredential); err != nil {
@@ -780,39 +808,59 @@ func (p *projectGrants) addCell(ts *api.TopoServer, cell *api.Cell) error {
 	return nil
 }
 
-func (p *projectGrants) usedSourceCredential(ts *api.TopoServer) bool {
+func (p *projectGrants) usedSourceCredential(
+	ctx context.Context, reader client.Reader, ts *api.TopoServer,
+) (bool, error) {
 	global := p.cluster.Spec.GlobalTopoServer
-	if global == nil || global.External == nil ||
-		!provablyOtherTopoServer(ts, p.cluster.Namespace, global.External.Endpoints) {
-		return false
+	if global == nil || global.External == nil {
+		return false, nil
+	}
+	other, err := provablyOtherTopoServer(
+		ctx, reader, ts, p.cluster.Namespace, global.External.Endpoints,
+	)
+	if err != nil || !other {
+		return false, err
 	}
 	if topologyOwnedBy(ts, p.cluster) {
-		return true
+		return true, nil
 	}
 	identity := p.roots.ClusterRoot()
 	return slices.Contains(ts.Status.AuthIdentities, identity) && slices.Contains(
 		strings.Split(ts.Status.AuthIdentityClusters[identity], ","),
 		client.ObjectKeyFromObject(p.cluster).String(),
-	)
+	), nil
 }
 
-// provablyOtherTopoServer reports whether every endpoint names a TopoServer
-// Service other than ts. An address in another form, such as an IP address or
-// an external DNS name, may reach ts, so it proves nothing.
+// provablyOtherTopoServer reports whether every endpoint names the Service of an
+// existing TopoServer other than ts. Any other address, such as an IP address,
+// an alias Service or an external DNS name, may reach ts, so it proves nothing.
 func provablyOtherTopoServer(
+	ctx context.Context,
+	reader client.Reader,
 	ts *api.TopoServer,
 	namespace string,
 	endpoints []api.EndpointUrl,
-) bool {
+) (bool, error) {
 	server := client.ObjectKeyFromObject(ts)
 	for _, endpoint := range endpoints {
 		keys := topology.EndpointTopoServerKeys(namespace, string(endpoint))
-		if len(keys) == 0 || slices.Contains(keys, server) ||
+		if slices.Contains(keys, server) ||
 			topology.EndpointMatchesTopoServer(ts, namespace, string(endpoint)) {
-			return false
+			return false, nil
+		}
+		exists := false
+		for _, key := range keys {
+			err := reader.Get(ctx, key, &api.TopoServer{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return false, fmt.Errorf("reading topology server %s: %w", key, err)
+			}
+			exists = exists || err == nil
+		}
+		if !exists {
+			return false, nil
 		}
 	}
-	return len(endpoints) > 0
+	return len(endpoints) > 0, nil
 }
 
 func inlineClusterReferencesTopology(ts *api.TopoServer, cluster *api.MultigresCluster) bool {
@@ -854,6 +902,7 @@ func (r *TopoServerReconciler) reconcileTopologyAuth(
 	}()
 	if !topology.AuthManaged(ts) {
 		r.authVerified.evict(client.ObjectKeyFromObject(ts))
+		r.endpointWarnings.forget(client.ObjectKeyFromObject(ts))
 		condition.Reason, condition.Message = "ManagementDisabled", "Managed topology authorization has not been requested"
 		return true, nil
 	}
@@ -983,8 +1032,8 @@ type topologyAuthPlan struct {
 	desired []etcdIdentityGrant
 	// frozen are identities of refused clusters that stay as they are.
 	frozen []string
-	// untrusted are identities of refused clusters whose recorded ranges cannot
-	// be checked, so activation starts their roles from nothing.
+	// untrusted are identities of refused clusters whose ranges in etcd cannot be
+	// checked, so activation starts their roles from nothing.
 	untrusted []string
 	refusal   error
 }
@@ -1025,9 +1074,19 @@ func (r *TopoServerReconciler) planTopologyAuth(
 	}
 	// An active server keeps its refused identities unchanged. While auth was
 	// off anyone could change a user or a role, so activation keeps neither: a
-	// refused identity gets only the ranges its other clusters need, if any.
+	// refused identity gets only the ranges that resolved or that its other
+	// clusters need, if any.
 	identities := frozenIdentities(ts, refused)
 	if !activated {
+		// A partial grant may be new, and then no identity is recorded for it.
+		for _, grant := range desired {
+			if !slices.Contains(identities, grant.Name) &&
+				slices.ContainsFunc(grant.Clusters, func(key client.ObjectKey) bool {
+					return refusesCluster(refused, key)
+				}) {
+				identities = append(identities, grant.Name)
+			}
+		}
 		plan.untrusted = identities
 		if len(desired) == 0 && metav1.GetControllerOf(ts) != nil {
 			return topologyAuthPlan{}, errors.Join(

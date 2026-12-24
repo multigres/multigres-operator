@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,6 +25,8 @@ type clusterRefusal struct {
 	// strayCell says cluster is the key of a Cell that names no cluster, and
 	// not of a cluster that may have the same name.
 	strayCell bool
+	// partial says an activation granted the roots that resolved.
+	partial bool
 }
 
 var missingProjectRefReason = "has no " + metadata.AnnotationProjectRef + " annotation"
@@ -53,16 +56,30 @@ type refusedClustersError struct {
 }
 
 func (e *refusedClustersError) Error() string {
-	parts := make([]string, 0, len(e.refused))
+	var refused, partial []string
 	for _, refusal := range e.refused {
-		parts = append(parts, refusal.cluster.String()+" "+refusal.reason)
+		part := refusal.cluster.String() + " " + refusal.reason
+		if refusal.partial {
+			partial = append(partial, part)
+		} else {
+			refused = append(refused, part)
+		}
 	}
 	consequence := "keep the topology access they already have, and get no new access,"
 	if e.activating {
 		consequence = "get no topology access"
 	}
-	return "refused clusters " + consequence + " until they are fixed or deleted: " +
-		cappedList(parts, "; ")
+	var messages []string
+	if len(refused) > 0 {
+		messages = append(messages, "refused clusters "+consequence+
+			" until they are fixed or deleted: "+cappedList(refused, "; "))
+	}
+	if len(partial) > 0 {
+		messages = append(messages, "clusters with a Cell that does not resolve get access "+
+			"only to their other topology roots until they are fixed or deleted: "+
+			cappedList(partial, "; "))
+	}
+	return strings.Join(messages, "; ")
 }
 
 func (e *refusedClustersError) invalidConfig() bool {
@@ -82,6 +99,8 @@ func refusesCluster(refused []clusterRefusal, key client.ObjectKey) bool {
 // template. It is never a failed API read.
 type clusterConfigError struct {
 	err error
+	// partial says the roots that did resolve were granted.
+	partial bool
 }
 
 func (e *clusterConfigError) Error() string { return e.err.Error() }
@@ -100,6 +119,7 @@ func configRefusal(tolerate bool, key client.ObjectKey, err error) (clusterRefus
 		cluster:       key,
 		reason:        "has a topology configuration that cannot be authorized: " + config.Error(),
 		invalidConfig: true,
+		partial:       config.partial,
 	}, nil
 }
 

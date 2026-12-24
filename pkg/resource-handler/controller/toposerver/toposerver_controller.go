@@ -70,6 +70,8 @@ type TopoServerReconciler struct {
 	// authVerified lets a pass over unchanged identities skip their etcd reads.
 	// SetupWithManager creates it. Nil verifies every identity on every pass.
 	authVerified *authVerifyCache
+	// endpointWarnings keeps the unrecognized endpoint event from repeating.
+	endpointWarnings endpointWarnings
 }
 
 // Reconcile manages the etcd StatefulSet, headless service, and client service for a TopoServer.
@@ -99,6 +101,7 @@ func (r *TopoServerReconciler) Reconcile(
 			logger.Info("TopoServer resource not found, ignoring")
 			r.synced.Forget(req.NamespacedName)
 			r.authVerified.evict(req.NamespacedName)
+			r.endpointWarnings.forget(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		monitoring.RecordSpanError(span, err)

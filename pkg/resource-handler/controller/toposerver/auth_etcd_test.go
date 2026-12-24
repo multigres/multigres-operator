@@ -254,4 +254,29 @@ func TestLiveEtcdLimitsEachClusterToItsProject(t *testing.T) {
 		_, err := tenant.UserList(ctx)
 		require.ErrorIs(t, err, rpctypes.ErrPermissionDenied, "%s listing users", project)
 	}
+
+	// The cache survives a pass's own writes only if real etcd raises its
+	// revision exactly once for each of them.
+	h := newVerifyHarness(t)
+	pass := func(desired []etcdIdentityGrant, previous ...string) {
+		t.Helper()
+		_, err := reconcileEtcdAuth(ctx, admin, desired, previous, authPassOptions{
+			verified: h.cache, server: h.server, uid: h.uid,
+		})
+		require.NoError(t, err)
+	}
+	pass(grants)
+	require.True(t, h.cached(grants[0].Name, grants))
+	const extra = "/multigres/proj_3"
+	pass(append(slices.Clone(grants), prefixGrant(extra, nil, extra+"/global/")))
+	require.True(t, h.cached(grants[0].Name, grants), "kept across added users and roles")
+	name := grants[1].Name
+	grants[1] = prefixGrant(name, nil, name+"/moved/")
+	pass(grants, extra)
+	for _, grant := range grants {
+		require.True(t, h.cached(grant.Name, grants), grant.Name)
+	}
+	status, err := admin.AuthStatus(ctx)
+	require.NoError(t, err)
+	require.Equal(t, status.AuthRevision, h.cache.servers[h.uid].revision)
 }

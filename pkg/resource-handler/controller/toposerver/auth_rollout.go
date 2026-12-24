@@ -5,12 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"sync"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -165,12 +169,66 @@ func (r *TopoServerReconciler) unrecognizedTopologyClients(
 	return found, nil
 }
 
+// endpointWarningInterval is the shortest time between two looks for
+// unrecognized endpoints, because each one resolves every cluster's templates.
+const endpointWarningInterval = 5 * time.Minute
+
+// endpointWarnings remembers, in memory only, when each TopoServer was last
+// checked for unrecognized endpoints and what was found. The zero value is ready
+// to use and safe for concurrent use.
+type endpointWarnings struct {
+	mu      sync.Mutex
+	servers map[types.UID]endpointWarning
+}
+
+type endpointWarning struct {
+	name    types.NamespacedName
+	checked time.Time
+	found   []string
+}
+
+func (w *endpointWarnings) due(uid types.UID) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	last, ok := w.servers[uid]
+	return !ok || time.Since(last.checked) >= endpointWarningInterval
+}
+
+// record stores what a check found and reports whether it differs from the
+// previous one.
+func (w *endpointWarnings) record(
+	name types.NamespacedName, uid types.UID, found []string,
+) (changed bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	changed = !slices.Equal(w.servers[uid].found, found)
+	w.drop(name)
+	if w.servers == nil {
+		w.servers = map[types.UID]endpointWarning{}
+	}
+	w.servers[uid] = endpointWarning{name: name, checked: time.Now(), found: found}
+	return changed
+}
+
+// forget drops what is remembered about a TopoServer that is gone or no longer
+// managed.
+func (w *endpointWarnings) forget(name types.NamespacedName) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.drop(name)
+}
+
+func (w *endpointWarnings) drop(name types.NamespacedName) {
+	maps.DeleteFunc(w.servers, func(_ types.UID, s endpointWarning) bool { return s.name == name })
+}
+
 // warnUnrecognizedTopologyClients is only a warning, because the operator
-// cannot tell whether those endpoints reach ts.
+// cannot tell whether those endpoints reach ts. It warns again only when the
+// clusters or their endpoints change.
 func (r *TopoServerReconciler) warnUnrecognizedTopologyClients(
 	ctx context.Context, ts *api.TopoServer,
 ) {
-	if !ts.Spec.TLS.IsEnabled() || !topology.AuthManaged(ts) || ts.Status.AuthEnabled {
+	if !ts.Spec.TLS.IsEnabled() || !topology.AuthManaged(ts) || !r.endpointWarnings.due(ts.UID) {
 		return
 	}
 	found, err := r.unrecognizedTopologyClients(ctx, ts)
@@ -178,16 +236,21 @@ func (r *TopoServerReconciler) warnUnrecognizedTopologyClients(
 		log.FromContext(ctx).Error(err, "Failed to look for unrecognized topology endpoints")
 		return
 	}
-	if len(found) == 0 {
+	if !r.endpointWarnings.record(client.ObjectKeyFromObject(ts), ts.UID, found) ||
+		len(found) == 0 {
 		return
+	}
+	consequence := "lose access once authorization is on"
+	if ts.Status.AuthEnabled {
+		consequence = "get no access from that endpoint"
 	}
 	r.Recorder.Eventf(
 		ts,
 		"Warning",
 		"UnrecognizedTopologyEndpoint",
 		"These clusters use this server's topology issuer and an endpoint that names no known "+
-			"TopoServer. Any that reach this server lose access once authorization is on, unless "+
-			"they use its Service name: %s",
+			"TopoServer. Any that reach this server %s, unless they use its Service name: %s",
+		consequence,
 		cappedList(found, ", "),
 	)
 }
