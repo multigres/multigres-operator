@@ -156,3 +156,24 @@ spec:
 
 > [!IMPORTANT]
 > If your `StorageClass` does not have `allowVolumeExpansion: true`, the Kubernetes API will reject the PVC update and the operator will emit a warning event. Check your StorageClass before changing storage sizes.
+
+---
+
+## Volume Attributes Class
+
+A pool's `storage.volumeAttributesClass` names the [VolumeAttributesClass](https://kubernetes.io/docs/concepts/storage/volume-attributes-classes/) set on its data PVCs. A CSI driver that supports it reads volume parameters such as IOPS or throughput from that class, and changing it modifies the volume in place, without recreating the PVC or restarting the pod.
+
+```yaml
+pools:
+  main-app:
+    storage:
+      class: "fast-ssd"
+      volumeAttributesClass: "gold"  # ← change to "silver" to modify the volume in place
+```
+
+**Behavior:**
+- New PVCs are created with the class; existing PVCs are patched when it changes. Unlike expansion, this does not depend on the StorageClass's `allowVolumeExpansion`.
+- Leaving the field unset leaves an existing PVC's class as it is. Kubernetes does not allow removing a class from a PVC once set.
+- Requires Kubernetes 1.34 or later (VolumeAttributesClass GA), or 1.31–1.33 with the `VolumeAttributesClass` feature gate and the `storage.k8s.io/v1beta1` API enabled, and a CSI driver that implements `ModifyVolume`. Progress and errors appear in the PVC's `status.modifyVolumeStatus`.
+- On a cluster without VolumeAttributesClass support, the API server ignores the field: PVCs are created without it, and the operator logs once per PVC and keeps reconciling.
+- Only pool storage supports it; it is rejected on etcd and backup filesystem storage.

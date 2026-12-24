@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
@@ -109,6 +110,10 @@ func BuildPoolDataPVC(
 
 	if storageClass != nil {
 		pvc.Spec.StorageClassName = storageClass
+	}
+
+	if poolSpec.Storage.VolumeAttributesClass != "" {
+		pvc.Spec.VolumeAttributesClassName = ptr.To(poolSpec.Storage.VolumeAttributesClass)
 	}
 
 	if deleteOnShardRemoval {
