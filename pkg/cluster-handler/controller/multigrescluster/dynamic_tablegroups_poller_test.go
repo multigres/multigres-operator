@@ -93,6 +93,21 @@ func TestPoller_SpecConflictRequeuesUntilReported(t *testing.T) {
 	}
 }
 
+func TestPoller_ForeignMismatchRequeuesUntilReported(t *testing.T) {
+	f := newDynamicFixture(t, true, nil)
+	f.setCatalog(legacyManaged)
+	f.reconcile()
+	f.setCatalog(legacyForeign)
+	p, _ := newPoller(f)
+	if !p.clusterNeedsReconcile(t.Context(), f.cluster) {
+		t.Fatal("an unreported foreign mismatch did not ask for a reconcile")
+	}
+	f.reconcile()
+	if p.clusterNeedsReconcile(t.Context(), f.cluster) {
+		t.Fatal("a reported foreign mismatch asked for a reconcile every tick")
+	}
+}
+
 func TestPoller_PollSkipsClustersNotOptedIn(t *testing.T) {
 	f := newDynamicFixture(t, false, desiredCommerce(7))
 	p, events := newPoller(f)
