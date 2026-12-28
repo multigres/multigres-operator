@@ -134,6 +134,7 @@ func (f *GRPCFactory) ClientFor(
 	}
 
 	opts := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
+	target := Address(cluster)
 	if f.DialContext != nil {
 		dial := f.DialContext
 		opts = append(opts, grpc.WithContextDialer(
@@ -141,8 +142,12 @@ func (f *GRPCFactory) ClientFor(
 				return dial(ctx, "tcp", addr)
 			},
 		))
+		// Don't let gRPC perform DNS lookup on the target; this fails when the
+		// operator is running outside the cluster (e.g. laptop mode) because
+		// cluster's Service is not resolvable.
+		target = "passthrough:///" + target
 	}
-	conn, err := grpc.NewClient(Address(cluster), opts...)
+	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("creating multiadmin client for %s: %w", key, err)
 	}
