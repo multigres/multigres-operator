@@ -51,7 +51,7 @@ spec:
         size: "100Gi"
 ```
 
-Values are strings in PostgreSQL's own representation (the operator quotes them when rendering, so `"200"` and `"16MB"` are both fine). The field is available at the `ShardTemplate`, `overrides`, and inline `spec` levels and **merges per key** through that chain, with the inline `spec` winning.
+Values are strings in PostgreSQL's own representation (the operator quotes and escapes them when rendering, so `"200"` and `"16MB"` are both fine, and a backslash or a line break is part of the value). The field is available at the `ShardTemplate`, `overrides`, and inline `spec` levels and **merges per key** through that chain, with the inline `spec` winning.
 
 ## How It Works
 

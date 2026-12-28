@@ -80,17 +80,56 @@ func StampAndSplit(rendered string) (string, ConfigSplit) {
 	}
 }
 
-// unquoteValue strips the single quotes the renderer wraps values in (undoing
-// quote()), so the value matches the raw token PostgreSQL reports in
-// pg_file_settings (e.g. '32MB' -> 32MB). A doubled ” inside the quotes is
-// PostgreSQL's escape for a literal quote. Unquoted tokens (numbers rendered by
-// the template) are returned unchanged.
+// unquoteValue strips the single quotes the renderer wraps values in and undoes
+// the escapes (see quote()), so the value matches the raw token PostgreSQL
+// reports in pg_file_settings (e.g. '32MB' -> 32MB). It follows PostgreSQL's
+// DeescapeQuotedString (guc-file.l), because PostgresConfigRef content can hold
+// any escape PostgreSQL accepts. Unquoted tokens (numbers rendered by the
+// template) are returned unchanged.
 func unquoteValue(v string) string {
 	v = strings.TrimSpace(v)
-	if len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'' {
-		return strings.ReplaceAll(v[1:len(v)-1], "''", "'")
+	if len(v) < 2 || v[0] != '\'' || v[len(v)-1] != '\'' {
+		return v
 	}
-	return v
+	v = v[1 : len(v)-1]
+
+	var b strings.Builder
+	b.Grow(len(v))
+	for i := 0; i < len(v); i++ {
+		switch {
+		case v[i] == '\'' && i+1 < len(v) && v[i+1] == '\'':
+			i++ // a doubled quote is one literal quote
+			b.WriteByte('\'')
+		case v[i] == '\\' && i+1 < len(v):
+			i++
+			switch v[i] {
+			case 'b':
+				b.WriteByte('\b')
+			case 'f':
+				b.WriteByte('\f')
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			case '0', '1', '2', '3', '4', '5', '6', '7':
+				// Up to three octal digits.
+				var octal byte
+				end := min(i+3, len(v))
+				for ; i < end && v[i] >= '0' && v[i] <= '7'; i++ {
+					octal = octal<<3 + (v[i] - '0')
+				}
+				i--
+				b.WriteByte(octal)
+			default:
+				b.WriteByte(v[i])
+			}
+		default:
+			b.WriteByte(v[i])
+		}
+	}
+	return b.String()
 }
 
 // parseEffectiveConfig reduces a rendered postgresql.conf to its effective
@@ -120,12 +159,16 @@ func parseEffectiveConfig(rendered string) map[string]string {
 
 // stripInlineComment removes a trailing "# ..." comment from a postgresql.conf
 // value, leaving a '#' that appears inside a single-quoted string intact. A
-// doubled single quote (”) inside a quoted value is PostgreSQL's escape for a
-// literal quote and does not end the string.
+// doubled single quote (”) or a backslash-escaped one inside a quoted value is a
+// literal quote to PostgreSQL and does not end the string.
 func stripInlineComment(s string) string {
 	inQuote := false
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
+		case '\\':
+			if inQuote {
+				i++ // the next character is escaped
+			}
 		case '\'':
 			if inQuote && i+1 < len(s) && s[i+1] == '\'' {
 				i++ // escaped '' — stays inside the string

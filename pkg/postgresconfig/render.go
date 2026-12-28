@@ -134,10 +134,16 @@ func writeSortedMap(b *strings.Builder, m map[string]string) {
 	}
 }
 
-// quote wraps a GUC value in single quotes, escaping embedded single quotes by
-// doubling them. Single-quoted values are accepted in postgresql.conf for every
-// GUC type — numbers, booleans, enums, memory units, and comma-separated lists
-// — so this is a safe universal representation regardless of the parameter type.
+// valueEscaper escapes the characters that are special inside a single-quoted
+// postgresql.conf string. A backslash starts an escape sequence there, and a
+// line break ends the line, which PostgreSQL reports as a syntax error.
+var valueEscaper = strings.NewReplacer(`'`, `''`, `\`, `\\`, "\n", `\n`, "\r", `\r`)
+
+// quote wraps a GUC value in single quotes and escapes it, so that PostgreSQL
+// reads back exactly v. Single-quoted values are accepted in postgresql.conf for
+// every GUC type — numbers, booleans, enums, memory units, and comma-separated
+// lists — so this is a safe universal representation regardless of the parameter
+// type. unquoteValue is the inverse.
 func quote(v string) string {
-	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
+	return "'" + valueEscaper.Replace(v) + "'"
 }

@@ -149,6 +149,10 @@ func TestStripInlineComment(t *testing.T) {
 		{"'a#b'", "'a#b'"},
 		// escaped '' inside a quoted value does not end the string.
 		{"'it''s #1' # trailer", "'it''s #1' "},
+		// So does a backslash-escaped one, while an escaped backslash does not
+		// escape the quote that follows it.
+		{`'it\'s #1' # trailer`, `'it\'s #1' `},
+		{`'abc\\' # trailer`, `'abc\\' `},
 
 		// Malformed inputs must be handled without panicking. An unterminated
 		// quote leaves the parser "inside" the string, so any later '#' is treated
@@ -164,6 +168,44 @@ func TestStripInlineComment(t *testing.T) {
 	for _, tt := range tests {
 		if got := stripInlineComment(tt.in); got != tt.want {
 			t.Errorf("stripInlineComment(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestUnquoteValue covers the escapes that postgresConfigRef content can hold and
+// quote() never writes. TestQuote covers the rest.
+func TestUnquoteValue(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"16MB", "16MB"},
+		{" '16MB' ", "16MB"},
+		{`'it\'s'`, "it's"},
+		{`'a\tb\bc\fd'`, "a\tb\bc\fd"},
+		{`'\101\7\1012'`, "A\aA2"},
+		{`'\d\%'`, "d%"},
+		// Malformed: PostgreSQL rejects these, they must only not panic.
+		{`'`, `'`},
+		{`'abc\'`, `abc\`},
+	}
+	for _, tt := range tests {
+		if got := unquoteValue(tt.in); got != tt.want {
+			t.Errorf("unquoteValue(%s) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestInlineValueReachesReloadSettings renders an inline value and checks that the
+// settings sent to the pooler hold the value PostgreSQL will read from the file.
+func TestInlineValueReachesReloadSettings(t *testing.T) {
+	for _, value := range []string{"%m [%p] \n", `%m \ %u `, "it's # %m "} {
+		rendered, err := Render(Defaults(), "", map[string]string{"log_line_prefix": value})
+		if err != nil {
+			t.Fatalf("Render() error = %v", err)
+		}
+		_, split := StampAndSplit(rendered)
+		if got := split.ReloadSettings["log_line_prefix"]; got != value {
+			t.Errorf("log_line_prefix = %q, want %q", got, value)
 		}
 	}
 }

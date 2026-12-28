@@ -24,6 +24,7 @@ All notable changes to the Multigres Operator are documented in this file.
 
 ### Bug Fixes
 
+- **Backslashes and line breaks in `postgresConfig` values are escaped.** Before, a value with a line break, for example from a YAML block scalar (`>` or `|`), made `postgresql.conf` invalid, and PostgreSQL read a backslash as the start of an escape sequence. Backslashes are now literal. A value that contains one renders differently, so PostgreSQL is reloaded or restarted once on upgrade.
 - **Poolers dial other poolers over internal TLS.** With internal TLS enabled, multipooler pods now get the `--multipooler-grpc-*` client flags that multiorch already had, using the pod's mounted multipooler certificate. Without them, a pooler dialed other poolers in plaintext, which a pooler serving TLS refuses: every primary but the catalog primary reads its admission fences from the catalog primary, and a pooler of a non-default tablegroup asks the default primary how its tablegroup is served when it starts (multigres commit `4e217db5` and later). The new arguments change the pool pods' spec, so pooler pods of clusters with internal TLS are rolled once on upgrade.
 
 ### Breaking

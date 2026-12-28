@@ -1,6 +1,7 @@
 package postgresconfig
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -92,6 +93,20 @@ func TestRender(t *testing.T) {
 		}
 	})
 
+	t.Run("a multi-line value stays on one line", func(t *testing.T) {
+		// A YAML block scalar (key: >) ends with a line break.
+		got, err := Render(Defaults(), "", map[string]string{
+			"shared_preload_libraries": "pg_stat_statements, auto_explain\n",
+		})
+		if err != nil {
+			t.Fatalf("Render() error = %v", err)
+		}
+		want := `shared_preload_libraries = 'pg_stat_statements, auto_explain\n'` + "\n"
+		if !strings.Contains(got, want) {
+			t.Errorf("line break not escaped, got:\n%s", got)
+		}
+	})
+
 	t.Run("empty ref and nil map render only the baseline", func(t *testing.T) {
 		got, err := Render(Defaults(), "\n\n", nil)
 		if err != nil {
@@ -129,5 +144,38 @@ func TestDefaults(t *testing.T) {
 	}
 	if d.ClusterName != "default" {
 		t.Errorf("ClusterName = %q, want default", d.ClusterName)
+	}
+}
+
+func TestQuote(t *testing.T) {
+	// The STRING rule of PostgreSQL's config file lexer (guc-file.l).
+	pgString := regexp.MustCompile(`^'([^'\\\n]|\\.|'')*'$`)
+
+	tests := map[string]struct {
+		value, want string
+	}{
+		"plain":              {"16MB", `'16MB'`},
+		"empty":              {"", `''`},
+		"single quote":       {"it's %m", `'it''s %m'`},
+		"backslash":          {`%m \d`, `'%m \\d'`},
+		"trailing backslash": {`abc\`, `'abc\\'`},
+		"backslash n":        {`a\nb`, `'a\\nb'`},
+		"line break":         {"a\nb\n", `'a\nb\n'`},
+		"windows line break": {"a\r\n", `'a\r\n'`},
+		"escaped quote":      {`\'#`, `'\\''#'`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := quote(tt.value)
+			if got != tt.want {
+				t.Errorf("quote(%q) = %s, want %s", tt.value, got, tt.want)
+			}
+			if !pgString.MatchString(got) {
+				t.Errorf("quote(%q) = %s, not a valid PostgreSQL string", tt.value, got)
+			}
+			if back := unquoteValue(got); back != tt.value {
+				t.Errorf("unquoteValue(%s) = %q, want %q", got, back, tt.value)
+			}
+		})
 	}
 }
