@@ -213,48 +213,16 @@ func (r *ShardReconciler) reconcileDataPlane(
 	// apart from the status applied above.
 	if rpcClient != nil {
 		_, childSpan := monitoring.StartChildSpan(ctx, "Shard.ReconcileBackupHealth")
-		result, err := backuphealth.Evaluate(ctx, store, rpcClient, shard)
-		if err != nil {
+		result, evalErr := backuphealth.Evaluate(ctx, store, rpcClient, shard)
+		if evalErr != nil {
+			monitoring.RecordSpanError(childSpan, evalErr)
+		}
+		if err := r.publishBackupHealth(ctx, shard, result, evalErr); err != nil {
 			monitoring.RecordSpanError(childSpan, err)
 			childSpan.End()
-			logger.Error(err, "Failed to evaluate backup health")
-			r.Recorder.Eventf(
-				shard,
-				"Warning",
-				"BackupCheckFailed",
-				"Failed to check backup health: %v",
-				err,
-			)
-			setBackupUnknownUnlessFalse(
-				shard,
-				fmt.Sprintf("Failed to check backup health: %v", err),
-			)
-			if patchErr := r.applyBackupStatus(ctx, shard, false); patchErr != nil {
-				return ctrl.Result{}, fmt.Errorf("update unavailable backup status: %w", patchErr)
-			}
-		} else if result != nil {
-			prevHealthy := status.IsConditionTrue(
-				shard.Status.Conditions,
-				backuphealth.ConditionHealthy,
-			)
-			backuphealth.Apply(shard, result)
-
-			if result.Healthy && !prevHealthy {
-				r.Recorder.Event(shard, "Normal", "BackupHealthy", result.Message)
-			} else if !result.Healthy && prevHealthy {
-				r.Recorder.Event(shard, "Warning", "BackupStale", result.Message)
-			}
-
-			if err := r.applyBackupStatus(ctx, shard, true); err != nil {
-				monitoring.RecordSpanError(childSpan, err)
-				childSpan.End()
-				logger.Error(err, "Failed to update shard backup status")
-				return ctrl.Result{}, err
-			}
-			childSpan.End()
-		} else {
-			childSpan.End()
+			return ctrl.Result{}, err
 		}
+		childSpan.End()
 	}
 
 	// Phase: Apply reload-safe config changes in place (SIGHUP via ReloadConfig),
@@ -580,6 +548,56 @@ func setPostureUnknownUnlessFalse(
 		Reason:             reason,
 		Message:            message,
 	})
+}
+
+// publishBackupHealth writes the outcome of a backup health evaluation to the
+// shard's status with applyBackupStatus.
+func (r *ShardReconciler) publishBackupHealth(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+	result *backuphealth.Result,
+	evalErr error,
+) error {
+	logger := log.FromContext(ctx)
+	if evalErr != nil {
+		logger.Error(evalErr, "Failed to evaluate backup health")
+		r.Recorder.Eventf(
+			shard,
+			"Warning",
+			"BackupCheckFailed",
+			"Failed to check backup health: %v",
+			evalErr,
+		)
+		setBackupUnknownUnlessFalse(
+			shard,
+			fmt.Sprintf("Failed to check backup health: %v", evalErr),
+		)
+		if err := r.applyBackupStatus(ctx, shard, false); err != nil {
+			return fmt.Errorf("update unavailable backup status: %w", err)
+		}
+		return nil
+	}
+	if result == nil {
+		return nil
+	}
+
+	prevHealthy := status.IsConditionTrue(
+		shard.Status.Conditions,
+		backuphealth.ConditionHealthy,
+	)
+	backuphealth.Apply(shard, result)
+
+	if result.Healthy && !prevHealthy {
+		r.Recorder.Event(shard, "Normal", "BackupHealthy", result.Message)
+	} else if !result.Healthy && prevHealthy {
+		r.Recorder.Event(shard, "Warning", "BackupStale", result.Message)
+	}
+
+	if err := r.applyBackupStatus(ctx, shard, true); err != nil {
+		logger.Error(err, "Failed to update shard backup status")
+		return err
+	}
+	return nil
 }
 
 func setBackupUnknownUnlessFalse(shard *multigresv1alpha1.Shard, message string) {
