@@ -163,7 +163,6 @@ spec:
                     format: date-time
                     type: string
                 required:
-                - postgresVersion
                 - sizeBytes
                 - startLSN
                 - startTime

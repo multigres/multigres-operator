@@ -429,7 +429,7 @@ func (r *Reconciler) reconcileCompleted(
 }
 
 // backupArtifact converts a listed backup into the status metadata, and names
-// any fields multiadmin left empty.
+// any required fields multiadmin left empty.
 func backupArtifact(
 	info *multiadminpb.BackupInfo,
 ) (*multigresv1alpha1.BackupArtifact, []string) {
@@ -439,9 +439,6 @@ func backupArtifact(
 	}
 	if info.GetStopLsn() == "" {
 		missing = append(missing, "stopLSN")
-	}
-	if info.GetPgVersion() == "" {
-		missing = append(missing, "postgresVersion")
 	}
 	if info.GetStartTimestamp() == nil {
 		missing = append(missing, "startTime")

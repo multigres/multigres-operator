@@ -186,7 +186,8 @@ type BackupArtifact struct {
 	SizeBytes int64 `json:"sizeBytes"`
 
 	// PostgresVersion is the Postgres major version that was backed up.
-	PostgresVersion string `json:"postgresVersion"`
+	// +optional
+	PostgresVersion string `json:"postgresVersion,omitempty"`
 
 	// StartTime is when pgBackRest started the backup.
 	StartTime metav1.Time `json:"startTime"`
