@@ -8,6 +8,9 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
+// scheduleParser accepts the five cron fields only.
+var scheduleParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+
 // parseSchedule parses a standard 5-field cron expression evaluated in UTC.
 // Time-zone prefixes are rejected: schedules are always UTC.
 func parseSchedule(spec string) (cron.Schedule, error) {
@@ -15,7 +18,7 @@ func parseSchedule(spec string) (cron.Schedule, error) {
 	if strings.HasPrefix(trimmed, "TZ=") || strings.HasPrefix(trimmed, "CRON_TZ=") {
 		return nil, fmt.Errorf("schedule %q: time zones are not supported; schedules are UTC", spec)
 	}
-	s, err := cron.ParseStandard(trimmed)
+	s, err := scheduleParser.Parse(trimmed)
 	if err != nil {
 		return nil, fmt.Errorf("schedule %q: %w", spec, err)
 	}
