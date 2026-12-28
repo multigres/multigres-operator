@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	multiadminpb "github.com/multigres/multigres/go/pb/multiadmin"
@@ -58,6 +59,8 @@ type Reconciler struct {
 	Gate       features.Gate
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+
+	shards shardLocks
 }
 
 func (r *Reconciler) now() time.Time {
@@ -183,6 +186,11 @@ func (r *Reconciler) reconcilePending(
 	backup *multigresv1alpha1.MultigresBackup,
 	cluster *multigresv1alpha1.MultigresCluster,
 ) (ctrl.Result, error) {
+	// one attempt per shard at a time checks the queue and saves Triggering,
+	// so two attempts cannot each find themselves first in line.
+	unlock := sync.OnceFunc(r.shards.lock(backup))
+	defer unlock()
+
 	blocker, err := r.blockedBy(ctx, r.Client, backup)
 	if err == nil && blocker == nil && r.APIReader != nil {
 		// first in line according to the cache: confirm against the API
@@ -212,9 +220,24 @@ func (r *Reconciler) reconcilePending(
 	if err := r.Status().Update(ctx, backup); err != nil {
 		return ctrl.Result{}, err
 	}
+	unlock() // not held during the Backup call
 	backuphandler.PendingDuration.Observe(now.Sub(backup.CreationTimestamp.Time).Seconds())
 
 	return r.trigger(ctx, backup, cluster)
+}
+
+// shardLocks holds one mutex per shard. The zero value is ready to use.
+type shardLocks struct {
+	m sync.Map // shard → *sync.Mutex
+}
+
+// lock takes the mutex of the attempt's shard and returns its unlock.
+func (l *shardLocks) lock(backup *multigresv1alpha1.MultigresBackup) func() {
+	key := fmt.Sprintf("%s/%s/%s/%s/%s", backup.Namespace, backup.Spec.ClusterRef.Name,
+		backup.Spec.Database, backup.Spec.TableGroup, backup.Spec.Shard)
+	mu, _ := l.m.LoadOrStore(key, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
 }
 
 // blockedBy returns the attempt this one must wait for: one that is in
