@@ -61,6 +61,14 @@ var (
 	)
 )
 
+// ForgetSchedule drops every series of a schedule.
+func ForgetSchedule(namespace, schedule string) {
+	match := prometheus.Labels{"namespace": namespace, "schedule": schedule}
+	ScheduleLastSuccess.DeletePartialMatch(match)
+	ScheduleRunsMissed.DeletePartialMatch(match)
+	ScheduleRunsSkipped.DeletePartialMatch(match)
+}
+
 func init() {
 	metrics.Registry.MustRegister(
 		ScheduleLastSuccess,

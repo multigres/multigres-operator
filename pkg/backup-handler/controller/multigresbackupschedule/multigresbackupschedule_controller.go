@@ -79,6 +79,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	sched := &multigresv1alpha1.MultigresBackupSchedule{}
 	if err := r.Get(ctx, req.NamespacedName, sched); err != nil {
+		if apierrors.IsNotFound(err) {
+			backuphandler.ForgetSchedule(req.Namespace, req.Name)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if gated, err := r.Gate.Gated(ctx, r.Client, sched); gated || err != nil {
@@ -105,6 +108,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
+		// the cluster's shards are gone with it: stop reporting their last success.
+		backuphandler.ForgetSchedule(sched.Namespace, sched.Name)
 		r.setReady(sched, metav1.ConditionFalse,
 			multigresv1alpha1.BackupScheduleReasonClusterNotFound,
 			fmt.Sprintf("MultigresCluster %q not found", sched.Spec.ClusterRef.Name))
@@ -145,6 +150,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			Shard:      shard.Spec.ShardName,
 		}
 		ts := prev[target]
+		delete(prev, target)
 		ts.BackupTarget = target
 
 		shardBackups := filterShard(backups.Items, sched.Spec.ClusterRef.Name, target)
@@ -172,6 +178,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	sched.Status.Targets = targets
 	r.pruneUntargeted(ctx, sched, backups.Items, targets)
+	// what is left in prev is no longer targeted: stop reporting its last success.
+	for gone := range prev {
+		backuphandler.ScheduleLastSuccess.DeleteLabelValues(
+			sched.Namespace, sched.Spec.ClusterRef.Name,
+			string(gone.Database), string(gone.TableGroup), string(gone.Shard), sched.Name,
+		)
+	}
 
 	if len(missing) > 0 {
 		r.setReady(sched, metav1.ConditionFalse,
