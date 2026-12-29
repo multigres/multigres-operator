@@ -78,8 +78,11 @@ func runReconcileTest(t *testing.T, tests map[string]reconcileTestCase) {
 
 			clientBuilder := fake.NewClientBuilder().
 				WithScheme(scheme).
-				WithObjects(objects...).
 				WithStatusSubresource(&multigresv1alpha1.MultigresCluster{}, &multigresv1alpha1.Cell{}, &multigresv1alpha1.TableGroup{})
+			// Build sets resource versions on both default and caller-supplied fixtures.
+			for _, obj := range objects {
+				clientBuilder.WithRuntimeObjects(obj.DeepCopyObject())
+			}
 			baseClient := clientBuilder.Build()
 
 			var finalClient client.Client
@@ -91,8 +94,9 @@ func runReconcileTest(t *testing.T, tests map[string]reconcileTestCase) {
 			// Apply defaults if no specific cluster is provided
 			cluster := tc.multigrescluster
 			if cluster == nil {
-				cluster = baseCluster.DeepCopy()
+				cluster = baseCluster
 			}
+			cluster = cluster.DeepCopy()
 
 			// The API server assigns a UID; the fake client does not.
 			if cluster.UID == "" {
