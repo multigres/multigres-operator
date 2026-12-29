@@ -375,11 +375,10 @@ test-coverage: manifests generate fmt vet setup-envtest ## Generate coverage rep
 	@echo "  - HTML: coverage/combined.html"
 
 ##@ Test End-to-End
-# Each e2e test creates its own ephemeral Kind cluster via e2e-framework.
-# The Makefile only needs to build the operator image — the Go tests handle
-# cluster lifecycle, image loading, CRD installation, and operator deployment.
+# Shared packages reuse the e2e-shared Kind cluster. Each dedicated package
+# gets its own cluster. test/e2e/framework loads images and deploys the operator.
 #
-# Set E2E_KEEP_CLUSTERS to control cluster cleanup:
+# Set E2E_KEEP_CLUSTERS to control dedicated cluster cleanup:
 #   never      (default) always destroy clusters
 #   on-failure keep clusters from failed tests for debugging
 #   always     never destroy clusters
@@ -465,11 +464,10 @@ test-e2e: manifests generate fmt vet container ## Run e2e tests (shared cluster,
 	$(MAKE) run-e2e-shared
 
 .PHONY: test-e2e-keep
-test-e2e-keep: manifests generate fmt vet container ## Run e2e tests; keep cluster on failure
-	E2E_KEEP_CLUSTERS=on-failure $(MAKE) run-e2e-shared
+test-e2e-keep: test-e2e ## Alias for test-e2e, which always keeps the shared cluster
 
 .PHONY: test-e2e-full
-test-e2e-full: manifests generate fmt vet container ## Run e2e tests (dedicated cluster per test, full isolation)
+test-e2e-full: manifests generate fmt vet container ## Run e2e tests (dedicated cluster per package, full isolation)
 	OPERATOR_IMG=$(IMG) \
 	REPO_ROOT=$(shell pwd) \
 	go test $(TEST_OUTPUT_FLAGS) -tags=e2e $(E2E_PACKAGES_DEDICATED) -v -count=1 -timeout=30m -parallel 2 $(TEST_OUTPUT_PIPE)

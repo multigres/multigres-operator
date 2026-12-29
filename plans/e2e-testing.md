@@ -1,12 +1,9 @@
 # E2E Testing with Kind
 
-**Status:** ✅ Completed
+**Status:** Historical proposal
 
 > [!NOTE]
-> **This proposal has been implemented.** The kind-based E2E infrastructure is in place under `test/e2e/`
-> with `pkg/testutil/kind.go` providing the `SetUpKind` and `SetUpKindManager` utilities as described.
-> The Makefile includes a `test-e2e` target. The tests exercise full operator lifecycle including
-> resource creation/deletion with real Kubernetes GC.
+> The original Kind helpers have been retired. The [E2E framework](../test/e2e/framework/cluster.go) manages a shared Kind cluster for `make test-e2e` and one cluster per dedicated package for `make test-e2e-full`.
 
 ## Overview
 Add e2e testing infrastructure that uses kind (real Kubernetes cluster) instead
