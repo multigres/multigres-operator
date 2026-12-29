@@ -1087,6 +1087,80 @@ func TestComputeSpecHash_Deterministic(t *testing.T) {
 	}
 }
 
+func TestPodNeedsUpdateForImagePullSettings(t *testing.T) {
+	shard, pool, scheme := newTestShard(), newTestPoolSpec(), testScheme()
+	shard.Spec.Images.ImagePullPolicy = corev1.PullIfNotPresent
+	shard.Spec.Images.ImagePullSecrets = []corev1.LocalObjectReference{
+		{Name: "first"},
+		{Name: "second"},
+	}
+	existing, err := BuildPoolPod(shard, "main", "z1", pool, 0, scheme)
+	require.NoError(t, err)
+
+	needsUpdate := func(desired *multigresv1alpha1.Shard) bool {
+		return podNeedsUpdate(existing, desired, "main", "z1", pool, 0, scheme)
+	}
+	require.False(t, needsUpdate(shard))
+	for name, change := range map[string]func(*multigresv1alpha1.ShardImages){
+		"policy only": func(images *multigresv1alpha1.ShardImages) {
+			images.ImagePullPolicy = corev1.PullAlways
+		},
+		"replace second secret": func(images *multigresv1alpha1.ShardImages) {
+			images.ImagePullSecrets[1].Name = "replacement"
+		},
+		"remove secrets": func(images *multigresv1alpha1.ShardImages) {
+			images.ImagePullSecrets = nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			desired := shard.DeepCopy()
+			change(&desired.Spec.Images)
+			require.True(t, needsUpdate(desired))
+		})
+	}
+}
+
+func TestComputeSpecHashImagePullPolicy(t *testing.T) {
+	// Older operators omitted the policy. Only a change to the effective
+	// policy should roll existing pods on upgrade.
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		image    string
+		implicit corev1.PullPolicy
+	}{
+		{"registry:5000/pooler:v1", corev1.PullIfNotPresent},
+		{"pooler" + digest, corev1.PullIfNotPresent},
+		{"pooler:latest" + digest, corev1.PullAlways},
+		{"registry:5000/pooler", corev1.PullAlways},
+		{"pooler:latest", corev1.PullAlways},
+	} {
+		t.Run(tc.image, func(t *testing.T) {
+			pod := &corev1.Pod{Spec: corev1.PodSpec{
+				InitContainers: []corev1.Container{{Name: "postgres", Image: tc.image}},
+				Containers:     []corev1.Container{{Name: "multipooler", Image: tc.image}},
+			}}
+			legacy := ComputeSpecHash(pod)
+			policies := []corev1.PullPolicy{
+				corev1.PullAlways,
+				corev1.PullIfNotPresent,
+				corev1.PullNever,
+			}
+			for _, c := range []*corev1.Container{&pod.Spec.InitContainers[0], &pod.Spec.Containers[0]} {
+				for _, policy := range policies {
+					c.ImagePullPolicy = policy
+					got := ComputeSpecHash(pod)
+					if policy == tc.implicit {
+						assert.Equal(t, legacy, got, "%s with %s", c.Name, policy)
+					} else {
+						assert.NotEqual(t, legacy, got, "%s with %s", c.Name, policy)
+					}
+				}
+				c.ImagePullPolicy = ""
+			}
+		})
+	}
+}
+
 func TestPodNeedsUpdateWhenReadinessProtectionsChange(t *testing.T) {
 	shard := newTestShard()
 	pool := newTestPoolSpec()

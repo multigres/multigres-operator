@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"hash"
 	"hash/fnv"
+	"path"
 	"sort"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -124,6 +126,7 @@ func BuildPoolPod(
 			Annotations: annotations,
 		},
 		Spec: corev1.PodSpec{
+			ImagePullSecrets:              shard.Spec.Images.ImagePullSecrets,
 			SecurityContext:               buildPoolPodSecurityContext(poolSpec),
 			TerminationGracePeriodSeconds: ptr.To(defaultTerminationGracePeriod),
 			ReadinessGates: []corev1.PodReadinessGate{
@@ -303,9 +306,9 @@ func buildHeadlessServiceName(shard *multigresv1alpha1.Shard, poolName, cellName
 // ComputeSpecHash produces a deterministic FNV-1a hex string over the operator-
 // managed pod spec fields that should trigger a rolling update when changed.
 //
-// Fields included: images, commands, args, env vars, resources, volume mounts,
-// probes, container security contexts, pod readiness gates, pod affinity, and
-// node selector and priority class.
+// Fields include images, pull policies and secret references, commands, args,
+// env vars, resources, volume mounts, probes, security contexts, readiness
+// gates, affinity, node selector and priority class.
 //
 // Hash write errors are discarded throughout because hash.Hash.Write never returns an error
 // per the hash.Hash interface contract (it panics on failure instead).
@@ -315,6 +318,10 @@ func ComputeSpecHash(pod *corev1.Pod) string {
 
 	hashContainers(h, spec.InitContainers)
 	hashContainers(h, spec.Containers)
+
+	for _, secret := range spec.ImagePullSecrets {
+		_, _ = fmt.Fprintf(h, "imagePullSecret=%s", secret.Name)
+	}
 
 	if len(spec.ReadinessGates) > 0 {
 		if b, err := json.Marshal(spec.ReadinessGates); err == nil {
@@ -372,10 +379,25 @@ func ComputeSpecHash(pod *corev1.Pod) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// Older operators left the pull policy to Kubernetes and omitted it from
+// the hash. Preserve that hash when the requested policy matches the one
+// Kubernetes already assigned, so upgrading alone does not roll those pods.
+func defaultImagePullPolicy(image string) corev1.PullPolicy {
+	name, _, hasDigest := strings.Cut(image, "@")
+	_, tag, hasTag := strings.Cut(path.Base(name), ":")
+	if tag == "latest" || (!hasTag && !hasDigest) {
+		return corev1.PullAlways
+	}
+	return corev1.PullIfNotPresent
+}
+
 func hashContainers(h hash.Hash32, containers []corev1.Container) {
 	for _, c := range containers {
 		_, _ = fmt.Fprintf(h, "name=%s", c.Name)
 		_, _ = fmt.Fprintf(h, "image=%s", c.Image)
+		if c.ImagePullPolicy != "" && c.ImagePullPolicy != defaultImagePullPolicy(c.Image) {
+			_, _ = fmt.Fprintf(h, "imagePullPolicy=%s", c.ImagePullPolicy)
+		}
 		for _, cmd := range c.Command {
 			_, _ = fmt.Fprintf(h, "cmd=%s", cmd)
 		}

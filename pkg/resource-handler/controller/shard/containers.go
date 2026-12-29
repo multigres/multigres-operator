@@ -501,6 +501,7 @@ func buildPgctldSidecar(
 	return corev1.Container{
 		Name:            "postgres",
 		Image:           image,
+		ImagePullPolicy: shard.Spec.Images.ImagePullPolicy,
 		Command:         []string{"/usr/local/bin/pgctld"},
 		Args:            args,
 		Resources:       pool.Postgres.Resources,
@@ -547,8 +548,9 @@ func buildPostgresExporterContainer(
 	shard *multigresv1alpha1.Shard,
 ) corev1.Container {
 	return corev1.Container{
-		Name:  "postgres-exporter",
-		Image: multigresv1alpha1.DefaultPostgresExporterImage,
+		Name:            "postgres-exporter",
+		Image:           multigresv1alpha1.DefaultPostgresExporterImage,
+		ImagePullPolicy: shard.Spec.Images.ImagePullPolicy,
 		Args: []string{
 			"--web.listen-address=:9187",
 			"--extend.query-path=" + PostgresExporterQueriesFilePath,
@@ -680,6 +682,7 @@ func buildMultipoolerContainer(
 	c := corev1.Container{
 		Name:            multipoolerContainerName,
 		Image:           image,
+		ImagePullPolicy: shard.Spec.Images.ImagePullPolicy,
 		Args:            args,
 		Ports:           buildMultipoolerContainerPorts(),
 		Resources:       pool.Multipooler.Resources,
@@ -853,6 +856,7 @@ func buildLiteContainer(
 	c := corev1.Container{
 		Name:            "minigres",
 		Image:           image,
+		ImagePullPolicy: shard.Spec.Images.ImagePullPolicy,
 		Args:            args,
 		Ports:           buildLiteContainerPorts(),
 		Resources:       pool.Multipooler.Resources,
@@ -994,11 +998,12 @@ func buildMultiorchContainer(shard *multigresv1alpha1.Shard, cellName string) co
 	}
 
 	c := corev1.Container{
-		Name:      "multiorch",
-		Image:     image,
-		Args:      args,
-		Ports:     buildMultiorchContainerPorts(),
-		Resources: shard.Spec.Multiorch.Resources,
+		Name:            "multiorch",
+		Image:           image,
+		ImagePullPolicy: shard.Spec.Images.ImagePullPolicy,
+		Args:            args,
+		Ports:           buildMultiorchContainerPorts(),
+		Resources:       shard.Spec.Multiorch.Resources,
 		StartupProbe: &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{
 				HTTPGet: &corev1.HTTPGetAction{

@@ -131,10 +131,12 @@ func BuildMultigatewayDeployment(
 					Annotations: annotations,
 				},
 				Spec: corev1.PodSpec{
+					ImagePullSecrets: cell.Spec.Images.ImagePullSecrets,
 					Containers: []corev1.Container{
 						{
-							Name:  "multigateway",
-							Image: image,
+							Name:            "multigateway",
+							Image:           image,
+							ImagePullPolicy: cell.Spec.Images.ImagePullPolicy,
 							Args: []string{
 								"multigateway",
 								"--http-port",
