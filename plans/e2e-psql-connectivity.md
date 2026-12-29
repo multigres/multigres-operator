@@ -1,13 +1,9 @@
 # E2E Tests: Full psql Connectivity Verification
 
-**Status:** 📋 Not Started
+**Status:** Historical proposal
 
 > [!NOTE]
-> **This proposal has not been implemented yet.** It describes an aspirational E2E test suite that
-> would verify full PostgreSQL query serving through the multigateway. The basic E2E infrastructure
-> (kind cluster utilities, CRD installation) is in place from the [E2E Testing](e2e-testing.md)
-> proposal, but the per-test kind cluster creation, psql connectivity tests, and helper functions
-> described here are not yet built.
+> The [E2E framework](../test/e2e/framework/cluster.go) deploys the operator in Kind. The [query helpers](../test/e2e/framework/helpers.go) run `psql` inside the cluster to verify query serving through multigateway.
 
 ## Architecture
 

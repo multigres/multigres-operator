@@ -21,7 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
-	"github.com/multigres/multigres-operator/pkg/testutil"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
 	"github.com/multigres/multigres-operator/test/e2e/framework"
 )
@@ -118,7 +117,11 @@ func recordPair(t *testing.T, cr *multigresv1alpha1.MultigresCluster) map[string
 	defer cancel()
 	revision, err := exec.CommandContext(ctx, "git", "rev-parse", "HEAD").Output()
 	require.NoError(t, err, "identify operator checkout")
-	t.Logf("operator revision=%s operator image=%s", strings.TrimSpace(string(revision)), testutil.DefaultOperatorPreset().Image)
+	t.Logf(
+		"operator revision=%s operator image=%s",
+		strings.TrimSpace(string(revision)),
+		framework.OperatorImage(),
+	)
 	images := cr.Spec.Images
 	expected := make(map[string]string)
 	for _, component := range []struct {

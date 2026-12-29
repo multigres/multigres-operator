@@ -670,65 +670,6 @@ func WaitForDeploymentReplicas(t testing.TB, c client.Client, ns, containerName 
 	return found
 }
 
-// WaitForPodAnnotation waits until all pods matching labels have the given
-// annotation key=value pair.
-func WaitForPodAnnotation(t testing.TB, c client.Client, ns string, labels client.MatchingLabels, key, value string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	err := wait.PollUntilContextCancel(ctx, 3*time.Second, true, func(ctx context.Context) (bool, error) {
-		list := &corev1.PodList{}
-		if err := c.List(ctx, list, client.InNamespace(ns), labels); err != nil {
-			return false, nil
-		}
-		if len(list.Items) == 0 {
-			return false, nil
-		}
-		for _, pod := range list.Items {
-			if pod.Annotations[key] != value {
-				return false, nil
-			}
-		}
-		return true, nil
-	})
-	if err != nil {
-		t.Fatalf("timed out waiting for annotation %s=%s on pods: %v", key, value, err)
-	}
-}
-
-// WaitForPodToleration waits until all pods matching labels have a toleration
-// with the given key.
-func WaitForPodToleration(t testing.TB, c client.Client, ns string, labels client.MatchingLabels, tolerationKey string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	err := wait.PollUntilContextCancel(ctx, 3*time.Second, true, func(ctx context.Context) (bool, error) {
-		list := &corev1.PodList{}
-		if err := c.List(ctx, list, client.InNamespace(ns), labels); err != nil {
-			return false, nil
-		}
-		if len(list.Items) == 0 {
-			return false, nil
-		}
-		for _, pod := range list.Items {
-			found := false
-			for _, tol := range pod.Spec.Tolerations {
-				if tol.Key == tolerationKey {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false, nil
-			}
-		}
-		return true, nil
-	})
-	if err != nil {
-		t.Fatalf("timed out waiting for toleration %q on pods: %v", tolerationKey, err)
-	}
-}
-
 // PatchCluster applies a JSON merge patch to a MultigresCluster and waits for
 // the controller to observe the new generation.
 func PatchCluster(t testing.TB, c client.Client, cr *multigresv1alpha1.MultigresCluster, patch []byte) {

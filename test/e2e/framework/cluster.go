@@ -11,6 +11,7 @@
 package framework
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -32,7 +33,6 @@ import (
 	kind "sigs.k8s.io/e2e-framework/third_party/kind"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
-	"github.com/multigres/multigres-operator/pkg/testutil"
 )
 
 const (
@@ -41,6 +41,11 @@ const (
 
 	rwxStorageClassName = "e2e-rwx"
 )
+
+// OperatorImage returns the image loaded into Kind and deployed by the E2E suites.
+func OperatorImage() string {
+	return cmp.Or(os.Getenv("OPERATOR_IMG"), "ghcr.io/multigres/multigres-operator:dev")
+}
 
 // Cluster holds connection state for a Kind cluster.
 type Cluster struct {
@@ -221,14 +226,14 @@ func setupCluster(name string) (*Cluster, error) {
 	}
 
 	// Prepare every image before deploying the operator or starting workload readiness timers.
-	preset := testutil.DefaultOperatorPreset()
-	imgs := append([]string{preset.Image}, runtimeImages()...)
+	image := OperatorImage()
+	imgs := append([]string{image}, runtimeImages()...)
 	if err := LoadImages(ctx, name, imgs); err != nil {
 		return nil, fmt.Errorf("prepare images: %w", err)
 	}
 
 	// Deploy operator (idempotent — server-side apply + rollout status).
-	if err := deployOperator(kubecfg, preset.Image, preset.Namespace, preset.DeploymentName); err != nil {
+	if err := deployOperator(kubecfg, image); err != nil {
 		return nil, fmt.Errorf("deploy operator: %w", err)
 	}
 
@@ -249,7 +254,12 @@ func ensureRWXStorageClass(ctx context.Context, cs kubernetes.Interface) error {
 	return err
 }
 
-func deployOperator(kubecfg, image, namespace, deploymentName string) error {
+func deployOperator(kubecfg, image string) error {
+	const (
+		namespace      = "multigres-operator"
+		deploymentName = "multigres-operator-controller-manager"
+	)
+
 	repoRoot, err := repoRoot()
 	if err != nil {
 		return err

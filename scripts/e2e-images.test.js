@@ -62,7 +62,7 @@ test('a dedicated qualification requires an explicit pass for its named test', (
   }
 });
 
-function fixture(t, { oldFramework = false, images = defaults, failImage = '' } = {}) {
+function fixture(t, { oldFramework = false, hasLegacyList = oldFramework, images = defaults, failImage = '' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-images-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const name of ['api/v1alpha1', 'pkg/testutil', 'test/e2e/framework', 'bin']) {
@@ -80,10 +80,10 @@ function fixture(t, { oldFramework = false, images = defaults, failImage = '' } 
   fs.writeFileSync(path.join(dir, 'Makefile'), fixtureMakefile);
   fs.writeFileSync(path.join(dir, 'api/v1alpha1/image_defaults.go'),
     `package v1alpha1\nconst (\n${Object.entries(images).map(([name, image]) => `\t${name} = "${image}"`).join('\n')}\n)\n`);
-  // Both generations contain this legacy variable, but only the older framework
-  // uses it. Presence of the declaration alone must not add :main to new runs.
-  fs.writeFileSync(path.join(dir, 'pkg/testutil/e2e.go'),
-    `package testutil\nvar MultigresImages = []string{\n${legacy.map((image) => `\t"${image}",`).join('\n')}\n}\n`);
+  if (hasLegacyList) {
+    fs.writeFileSync(path.join(dir, 'pkg/testutil/e2e.go'),
+      `package testutil\nvar MultigresImages = []string{\n${legacy.map((image) => `\t"${image}",`).join('\n')}\n}\n`);
+  }
   fs.writeFileSync(path.join(dir, 'test/e2e/framework/image_overrides.go'), oldFramework
     ? 'package framework\nvar images = testutil.MultigresImages\n'
     : fs.readFileSync('test/e2e/framework/image_overrides.go', 'utf8'));
@@ -141,6 +141,12 @@ test('local make stops immediately when a tagged image cannot be pulled', (t) =>
   const f = fixture(t, { failImage: 'example.test/fail:tag' });
   f.run('make', ['-s', 'pull-e2e-images', 'E2E_IMAGES=example.test/fail:tag example.test/later:tag'], 2);
   assert.deepEqual(f.pulled(), []);
+});
+
+test('workflow ignores the legacy image list on refs that no longer use it', (t) => {
+  const f = fixture(t, { hasLegacyList: true });
+  f.run('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', pullStep]);
+  assert.deepEqual(f.pulled(), unique(Object.values(defaults)));
 });
 
 for (const oldFramework of [false, true]) {
