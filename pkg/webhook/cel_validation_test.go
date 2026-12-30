@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1072,5 +1073,79 @@ func TestCEL_StatelessReplicasLimit(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "less than or equal to 128") {
 		t.Errorf("Expected error to contain 'less than or equal to 128', got %v", err)
+	}
+}
+
+func TestCEL_MultigresBackup(t *testing.T) {
+	t.Parallel()
+
+	backup := &multigresv1alpha1.MultigresBackup{
+		ObjectMeta: metav1.ObjectMeta{Name: "immutable-backup", Namespace: testNamespace},
+		Spec: multigresv1alpha1.MultigresBackupSpec{
+			ClusterRef: multigresv1alpha1.BackupClusterReference{Name: "mgc"},
+			Database:   "postgres",
+			TableGroup: "default",
+			Shard:      "0-inf",
+			Type:       multigresv1alpha1.BackupKindFull,
+		},
+	}
+	if err := k8sClient.Create(ctx, backup); err != nil {
+		t.Fatalf("Failed to create MultigresBackup: %v", err)
+	}
+	if backup.Spec.TimeoutSeconds != multigresv1alpha1.DefaultBackupTimeoutSeconds ||
+		backup.Spec.Attempt != 1 {
+		t.Errorf("defaults not applied: %+v", backup.Spec)
+	}
+
+	// A name the shard's own CRDs would reject is rejected here too, rather
+	// than accepted and left to fail later as a label value.
+	for name, tc := range map[string]struct {
+		field  string
+		mutate func(*multigresv1alpha1.MultigresBackupSpec)
+	}{
+		"database with a space": {
+			field:  "spec.database",
+			mutate: func(s *multigresv1alpha1.MultigresBackupSpec) { s.Database = "my db" },
+		},
+		"uppercase table group": {
+			field:  "spec.tableGroup",
+			mutate: func(s *multigresv1alpha1.MultigresBackupSpec) { s.TableGroup = "Default" },
+		},
+		"shard longer than 25 characters": {
+			field: "spec.shard",
+			mutate: func(s *multigresv1alpha1.MultigresBackupSpec) {
+				s.Shard = multigresv1alpha1.ShardName(strings.Repeat("a", 26))
+			},
+		},
+	} {
+		invalid := &multigresv1alpha1.MultigresBackup{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "invalid-name-", Namespace: testNamespace},
+			Spec:       *backup.Spec.DeepCopy(),
+		}
+		tc.mutate(&invalid.Spec)
+		err := k8sClient.Create(ctx, invalid)
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tc.field) {
+			t.Errorf("%s: expected %s to be rejected as invalid, got %v", name, tc.field, err)
+		}
+	}
+
+	for name, mutate := range map[string]func(*multigresv1alpha1.MultigresBackupSpec){
+		"type":  func(s *multigresv1alpha1.MultigresBackupSpec) { s.Type = multigresv1alpha1.BackupKindDifferential },
+		"shard": func(s *multigresv1alpha1.MultigresBackupSpec) { s.Shard = "1" },
+	} {
+		toUpdate := backup.DeepCopy()
+		mutate(&toUpdate.Spec)
+		err := k8sClient.Update(ctx, toUpdate)
+		if err == nil || !strings.Contains(err.Error(), "spec is immutable") {
+			t.Errorf("updating %s: expected immutability error, got %v", name, err)
+		}
+	}
+
+	// Without a spec the immutability rule is skipped, so spec cannot be removed.
+	err := k8sClient.Patch(ctx, backup.DeepCopy(), client.RawPatch(
+		types.JSONPatchType, []byte(`[{"op":"remove","path":"/spec"}]`),
+	))
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec: Required value") {
+		t.Errorf("removing spec: expected it to be required, got %v", err)
 	}
 }
