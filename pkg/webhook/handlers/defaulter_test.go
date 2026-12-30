@@ -9,6 +9,7 @@ import (
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
 	"github.com/multigres/multigres-operator/pkg/resolver"
 	"github.com/multigres/multigres-operator/pkg/testutil"
+	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,6 +46,17 @@ func TestMultigresClusterDefaulter_Handle(t *testing.T) {
 		&multigresv1alpha1.CoreTemplate{
 			ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "test-ns"},
 		},
+	}
+
+	mainPoolTemplate := func(namespace string) *multigresv1alpha1.ShardTemplate {
+		return &multigresv1alpha1.ShardTemplate{
+			ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: namespace},
+			Spec: multigresv1alpha1.ShardTemplateSpec{
+				Pools: map[multigresv1alpha1.PoolName]multigresv1alpha1.PoolSpec{
+					"main": {Type: "readWrite"},
+				},
+			},
+		}
 	}
 
 	tests := map[string]struct {
@@ -269,6 +281,36 @@ func TestMultigresClusterDefaulter_Handle(t *testing.T) {
 					cluster.Spec.TemplateDefaults.ShardTemplate != "default" {
 					t.Errorf("Fallbacks were not promoted. Got: %+v", cluster.Spec.TemplateDefaults)
 				}
+			},
+		},
+		"Default ShardTemplate In Cluster Namespace -> No Built-in Pool Added": {
+			input: &multigresv1alpha1.MultigresCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "test-ns"},
+				Spec: multigresv1alpha1.MultigresClusterSpec{
+					Cells: []multigresv1alpha1.CellConfig{{Name: "c1"}},
+				},
+			},
+			existingObjects: []client.Object{mainPoolTemplate("test-ns")},
+			validate: func(t testing.TB, cluster *multigresv1alpha1.MultigresCluster) {
+				t.Helper()
+				shard := cluster.Spec.Databases[0].TableGroups[0].Shards[0]
+				assert.Empty(t, shard.Spec.Pools)
+			},
+		},
+		"Default ShardTemplate Only In Operator Namespace -> Ignored, Built-in Pool Added": {
+			input: &multigresv1alpha1.MultigresCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "test-ns"},
+				Spec: multigresv1alpha1.MultigresClusterSpec{
+					Cells: []multigresv1alpha1.CellConfig{{Name: "c1"}},
+				},
+			},
+			existingObjects: []client.Object{mainPoolTemplate("operator-ns")},
+			validate: func(t testing.TB, cluster *multigresv1alpha1.MultigresCluster) {
+				t.Helper()
+				assert.Empty(t, cluster.Spec.TemplateDefaults.ShardTemplate)
+				shard := cluster.Spec.Databases[0].TableGroups[0].Shards[0]
+				assert.Len(t, shard.Spec.Pools, 1)
+				assert.Contains(t, shard.Spec.Pools, multigresv1alpha1.PoolName("default"))
 			},
 		},
 		"Error: Resolver Nil": {
@@ -573,7 +615,8 @@ func TestMultigresClusterDefaulter_Handle(t *testing.T) {
 					c = testutil.NewFakeClientWithFailures(c, tc.failureConfig)
 				}
 
-				res = resolver.NewResolver(c, "test-ns")
+				// main.go passes the operator's namespace, not the cluster's.
+				res = resolver.NewResolver(c, "operator-ns")
 			}
 
 			defaulter := NewMultigresClusterDefaulter(res)
