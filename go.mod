@@ -9,7 +9,7 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/multigres/kubedial v0.3.0
-	github.com/multigres/multigres v0.0.0-20261223144005-c857466fc76f
+	github.com/multigres/multigres v0.0.0-20261230055809-9ea0474e5dc3
 	github.com/multigres/testkit v0.8.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
