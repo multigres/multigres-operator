@@ -294,7 +294,8 @@ type ContainerConfig struct {
 	RunAsUser *int64 `json:"runAsUser,omitempty"`
 
 	// RunAsGroup sets the primary GID for the container process. Same
-	// operator-supplied default and same caveats as RunAsUser.
+	// operator-supplied default and same caveats as RunAsUser. Multipooler
+	// inherits an explicit Postgres value when its own is unset.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	RunAsGroup *int64 `json:"runAsGroup,omitempty"`

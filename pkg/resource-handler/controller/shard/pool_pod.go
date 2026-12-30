@@ -247,6 +247,11 @@ func effectiveMultipoolerIdentity(
 	if runAsUser == nil && pool.Postgres.RunAsUser != nil {
 		runAsUser = ptr.To(*pool.Postgres.RunAsUser)
 	}
+	// The group must match too: replacing a file in PGDATA preserves its group,
+	// which only a member of that group may do.
+	if runAsGroup == nil && pool.Postgres.RunAsGroup != nil {
+		runAsGroup = ptr.To(*pool.Postgres.RunAsGroup)
+	}
 	if runAsUser == nil {
 		runAsUser = ptr.To(DefaultMultipoolerUID)
 	}
