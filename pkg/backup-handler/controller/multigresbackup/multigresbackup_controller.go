@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -305,10 +306,19 @@ func (r *Reconciler) trigger(
 	}
 
 	now := metav1.NewTime(r.now())
-	backup.Status.Phase = multigresv1alpha1.BackupPhaseRunning
-	backup.Status.JobID = resp.GetJobId()
-	backup.Status.StartTime = &now
-	if err := r.Status().Update(ctx, backup); err != nil {
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		backup.Status.Phase = multigresv1alpha1.BackupPhaseRunning
+		backup.Status.JobID = resp.GetJobId()
+		backup.Status.StartTime = &now
+		updateErr := r.Status().Update(ctx, backup)
+		if apierrors.IsConflict(updateErr) {
+			if getErr := r.refresh(ctx, backup); getErr != nil {
+				return getErr
+			}
+		}
+		return updateErr
+	})
+	if err != nil {
 		// The job is running but we could not record it. The next reconcile
 		// finds Triggering without a job ID and fails the attempt.
 		return ctrl.Result{}, err
@@ -317,6 +327,23 @@ func (r *Reconciler) trigger(
 		"Started %s backup of %s/%s/%s (job %s)", backup.Spec.Type,
 		backup.Spec.Database, backup.Spec.TableGroup, backup.Spec.Shard, resp.GetJobId())
 	return ctrl.Result{RequeueAfter: RunningRequeue}, nil
+}
+
+// refresh replaces backup with its current state.
+func (r *Reconciler) refresh(
+	ctx context.Context,
+	backup *multigresv1alpha1.MultigresBackup,
+) error {
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	latest := &multigresv1alpha1.MultigresBackup{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(backup), latest); err != nil {
+		return err
+	}
+	latest.DeepCopyInto(backup)
+	return nil
 }
 
 // reconcileRunning polls the job until it finishes, times out, or is lost.
