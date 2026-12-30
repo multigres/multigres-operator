@@ -123,7 +123,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				fmt.Sprintf("MultigresCluster %q is missing or being deleted",
 					backup.Spec.ClusterRef.Name))
 		}
-		return r.reconcileRunning(ctx, backup, cluster)
+		res, err := r.reconcileRunning(ctx, backup, cluster)
+		if backup.Status.Phase.Finished() || backup.Status.StartTime == nil {
+			return res, err
+		}
+		deadline := backup.Status.StartTime.Add(
+			time.Duration(backup.Spec.Timeout()) * time.Second,
+		)
+		if !r.now().After(deadline) {
+			return res, err
+		}
+		return r.fail(ctx, backup, multigresv1alpha1.BackupReasonTimeout,
+			fmt.Sprintf("still running after %ds", backup.Spec.Timeout()))
 	default:
 		l.Info("unknown phase; ignoring", "phase", backup.Status.Phase)
 		return ctrl.Result{}, nil
@@ -346,22 +357,13 @@ func (r *Reconciler) refresh(
 	return nil
 }
 
-// reconcileRunning polls the job until it finishes, times out, or is lost.
+// reconcileRunning polls the job until it finishes or is lost.
 func (r *Reconciler) reconcileRunning(
 	ctx context.Context,
 	backup *multigresv1alpha1.MultigresBackup,
 	cluster *multigresv1alpha1.MultigresCluster,
 ) (ctrl.Result, error) {
 	now := r.now()
-	if backup.Status.StartTime != nil {
-		deadline := backup.Status.StartTime.Add(
-			time.Duration(backup.Spec.Timeout()) * time.Second,
-		)
-		if now.After(deadline) {
-			return r.fail(ctx, backup, multigresv1alpha1.BackupReasonTimeout,
-				fmt.Sprintf("still running after %ds", backup.Spec.Timeout()))
-		}
-	}
 
 	ma, err := r.Multiadmin.ClientFor(ctx, cluster)
 	if err != nil {
