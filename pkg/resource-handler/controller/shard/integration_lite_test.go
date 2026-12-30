@@ -157,10 +157,23 @@ func TestReconcileLite(t *testing.T) {
 		Name:      shardcontroller.BuildPoolDataPVCName(shard, "default", "zone1", 0),
 	}
 
-	pod := &corev1.Pod{}
-	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, podKey, pod) == nil
-	}, 30*time.Second, 200*time.Millisecond, "Lite pod was not created")
+	waitForPod := func(matches func(*corev1.Pod) bool, message string) *corev1.Pod {
+		t.Helper()
+		var matched *corev1.Pod
+		require.Eventually(t, func() bool {
+			current := &corev1.Pod{}
+			if err := k8sClient.Get(ctx, podKey, current); err != nil {
+				return false
+			}
+			if matches != nil && !matches(current) {
+				return false
+			}
+			matched = current
+			return true
+		}, 30*time.Second, 200*time.Millisecond, message)
+		return matched
+	}
+	pod := waitForPod(nil, "Lite pod was not created")
 
 	// The shard registered its database before creating the pod, with the
 	// cells, backup location and durability policy from its spec.
@@ -211,19 +224,19 @@ func TestReconcileLite(t *testing.T) {
 	pod.Status.Phase = corev1.PodFailed
 	pod.Status.Reason = "Evicted"
 	require.NoError(t, k8sClient.Status().Update(ctx, pod))
-	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, podKey, pod) == nil && pod.UID != evictedUID &&
+	pod = waitForPod(func(pod *corev1.Pod) bool {
+		return pod.UID != evictedUID &&
 			pod.Annotations[metadata.AnnotationSpecHash] == evictedHash
-	}, 30*time.Second, 200*time.Millisecond, "evicted Lite pod was not replaced")
+	}, "evicted Lite pod was not replaced")
 
 	// A deleted pod must also be recreated while etcd remains down, retaining
 	// the same data PVC. This exercises the full controller, not just a builder.
 	deletedUID := pod.UID
 	require.NoError(t, k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0)))
-	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, podKey, pod) == nil && pod.UID != deletedUID &&
+	pod = waitForPod(func(pod *corev1.Pod) bool {
+		return pod.UID != deletedUID &&
 			pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName == pvcKey.Name
-	}, 30*time.Second, 200*time.Millisecond, "Lite pod was not recreated during topology outage")
+	}, "Lite pod was not recreated during topology outage")
 	require.NoError(t, k8sClient.Get(ctx, pvcKey, pvc))
 	require.Equal(t, originalPVCUID, pvc.UID)
 
@@ -251,14 +264,16 @@ func TestReconcileLite(t *testing.T) {
 		Status: corev1.ConditionTrue,
 	}}
 	require.NoError(t, k8sClient.Status().Update(ctx, pvc))
-	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, podKey, pod) == nil && pod.UID != beforeResizeUID &&
+	pod = waitForPod(func(pod *corev1.Pod) bool {
+		return pod.UID != beforeResizeUID &&
 			pod.Annotations[metadata.AnnotationSpecHash] == beforeResizeHash
-	}, 30*time.Second, 200*time.Millisecond, "Lite pod was not replaced for filesystem expansion")
+	}, "Lite pod was not replaced for filesystem expansion")
 	resizeReplacementUID := pod.UID
+	// Never can return on timeout while its last Get is still in flight.
 	require.Never(t, func() bool {
-		return k8sClient.Get(ctx, podKey, pod) != nil || pod.UID != resizeReplacementUID ||
-			!pod.DeletionTimestamp.IsZero()
+		current := &corev1.Pod{}
+		return k8sClient.Get(ctx, podKey, current) != nil || current.UID != resizeReplacementUID ||
+			!current.DeletionTimestamp.IsZero()
 	}, time.Second, 100*time.Millisecond, "replacement was deleted before it could mount the volume")
 	require.NoError(t, k8sClient.Get(ctx, pvcKey, pvc))
 	pvc.Status.Conditions = nil
@@ -277,15 +292,11 @@ func TestReconcileLite(t *testing.T) {
 		return k8sClient.Patch(ctx, current, client.MergeFrom(base))
 	}))
 
-	require.Eventually(t, func() bool {
-		replaced := &corev1.Pod{}
-		if err := k8sClient.Get(ctx, podKey, replaced); err != nil {
-			return false
-		}
+	waitForPod(func(replaced *corev1.Pod) bool {
 		return replaced.UID != originalUID &&
 			replaced.Annotations[metadata.AnnotationSpecHash] != originalHash &&
 			replaced.Spec.Containers[0].Image == "ghcr.io/multigres/multigres:next"
-	}, 30*time.Second, 200*time.Millisecond, "Lite pod was not replaced after a spec change")
+	}, "Lite pod was not replaced after a spec change")
 
 	// The data PVC survives the replacement.
 	replacedPVC := &corev1.PersistentVolumeClaim{}
@@ -404,20 +415,25 @@ func TestLiteStatusReachesAvailableAndPrimary(t *testing.T) {
 
 	go markLitePodRunning(ctx, k8sClient, podKey)
 
-	got := &multigresv1alpha1.Shard{}
+	var ready *multigresv1alpha1.Shard
 	require.Eventually(t, func() bool {
+		got := &multigresv1alpha1.Shard{}
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(shard), got); err != nil {
 			return false
 		}
-		return got.Status.ObservedGeneration == got.Generation &&
-			conditionStatus(got, "Available") == metav1.ConditionTrue &&
-			conditionStatus(got, multigresv1alpha1.ConditionPrimary) == metav1.ConditionTrue &&
-			conditionStatus(got, multigresv1alpha1.ConditionUpToDate) == metav1.ConditionTrue
+		if got.Status.ObservedGeneration != got.Generation ||
+			conditionStatus(got, "Available") != metav1.ConditionTrue ||
+			conditionStatus(got, multigresv1alpha1.ConditionPrimary) != metav1.ConditionTrue ||
+			conditionStatus(got, multigresv1alpha1.ConditionUpToDate) != metav1.ConditionTrue {
+			return false
+		}
+		ready = got
+		return true
 	}, 30*time.Second, 200*time.Millisecond, "Lite shard did not become Available and Primary")
 
-	require.Equal(t, multigresv1alpha1.PhaseHealthy, got.Status.Phase)
-	require.True(t, got.Status.PoolsReady)
-	require.Equal(t, int32(1), got.Status.ReadyReplicas)
+	require.Equal(t, multigresv1alpha1.PhaseHealthy, ready.Status.Phase)
+	require.True(t, ready.Status.PoolsReady)
+	require.Equal(t, int32(1), ready.Status.ReadyReplicas)
 
 	before := &corev1.Pod{}
 	require.NoError(t, k8sClient.Get(ctx, podKey, before))
@@ -425,6 +441,7 @@ func TestLiteStatusReachesAvailableAndPrimary(t *testing.T) {
 	waitForConfigMapContains(t, ctx, k8sClient, shard.Name, "work_mem = '8MB'")
 	require.Eventually(t, func() bool {
 		after := &corev1.Pod{}
+		got := &multigresv1alpha1.Shard{}
 		if k8sClient.Get(ctx, podKey, after) != nil ||
 			k8sClient.Get(ctx, client.ObjectKeyFromObject(shard), got) != nil {
 			return false
