@@ -327,6 +327,8 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
             type: object
+        required:
+        - spec
         type: object
     served: true
     storage: true
