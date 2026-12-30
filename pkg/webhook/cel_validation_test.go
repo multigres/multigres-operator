@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1138,5 +1139,13 @@ func TestCEL_MultigresBackup(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "spec is immutable") {
 			t.Errorf("updating %s: expected immutability error, got %v", name, err)
 		}
+	}
+
+	// Without a spec the immutability rule is skipped, so spec cannot be removed.
+	err := k8sClient.Patch(ctx, backup.DeepCopy(), client.RawPatch(
+		types.JSONPatchType, []byte(`[{"op":"remove","path":"/spec"}]`),
+	))
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec: Required value") {
+		t.Errorf("removing spec: expected it to be required, got %v", err)
 	}
 }

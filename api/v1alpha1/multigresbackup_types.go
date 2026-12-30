@@ -263,7 +263,7 @@ type MultigresBackup struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   MultigresBackupSpec   `json:"spec,omitempty"`
+	Spec   MultigresBackupSpec   `json:"spec"`
 	Status MultigresBackupStatus `json:"status,omitempty"`
 }
 
