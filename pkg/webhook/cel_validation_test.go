@@ -1186,4 +1186,12 @@ func TestCEL_MultigresBackupSchedule(t *testing.T) {
 		!strings.Contains(err.Error(), "clusterRef is immutable") {
 		t.Errorf("expected clusterRef immutability error, got %v", err)
 	}
+
+	// Without a spec the immutability rule is skipped, so spec cannot be removed.
+	err := k8sClient.Patch(ctx, sched.DeepCopy(), client.RawPatch(
+		types.JSONPatchType, []byte(`[{"op":"remove","path":"/spec"}]`),
+	))
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec: Required value") {
+		t.Errorf("removing spec: expected it to be required, got %v", err)
+	}
 }
