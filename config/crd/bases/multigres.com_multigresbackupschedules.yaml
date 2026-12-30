@@ -88,9 +88,8 @@ spec:
                 minimum: 0
                 type: integer
               forcePrimary:
-                description: |-
-                  ForcePrimary allows the backup to run on the primary when no replica is
-                  available.
+                description: ForcePrimary forces the backup to run on the primary
+                  instead of a replica.
                 type: boolean
               retry:
                 default: {}

@@ -100,8 +100,7 @@ type BackupScheduleTemplate struct {
 	// +optional
 	BackupTimeoutSeconds int64 `json:"backupTimeoutSeconds,omitempty"`
 
-	// ForcePrimary allows the backup to run on the primary when no replica is
-	// available.
+	// ForcePrimary forces the backup to run on the primary instead of a replica.
 	// +optional
 	ForcePrimary bool `json:"forcePrimary,omitempty"`
 
