@@ -49,6 +49,19 @@ a mixture; default revisions are reported only when defaults participate.
 See [gitops-and-webhook-defaults.md](gitops-and-webhook-defaults.md) for how
 image resolution and the lazy update strategy behave per cluster.
 
+### Image pull settings
+
+Set `spec.images.imagePullPolicy` and `spec.images.imagePullSecrets` on the
+`MultigresCluster` to configure image pulls for Multigres workloads, including
+the pgctld and Postgres exporter sidecars. The policy defaults to
+`IfNotPresent`, even for `:latest` images. With `Never`, every image must
+already be present on the node. Pull secrets must be in the cluster's namespace.
+
+Changes to the policy or secret references update Deployment templates and
+trigger replacement of affected shard Pods, even with the `lazy` image update
+strategy. Rotating the contents of a referenced Secret leaves the Pod spec
+unchanged.
+
 ## Logging
 
 The operator uses structured JSON logging (`zap` via controller-runtime). When tracing is enabled, every log line within a traced operation automatically includes `trace_id` and `span_id` fields.

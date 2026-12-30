@@ -69,6 +69,7 @@ func BuildMultiorchDeployment(
 					Annotations: annotations,
 				},
 				Spec: corev1.PodSpec{
+					ImagePullSecrets: shard.Spec.Images.ImagePullSecrets,
 					Containers: []corev1.Container{
 						buildMultiorchContainer(shard, cellName),
 					},

@@ -150,8 +150,9 @@ func BuildMultiadminDeployment(
 					ImagePullSecrets: cluster.Spec.Images.ImagePullSecrets,
 					Containers: []corev1.Container{
 						{
-							Name:  "multiadmin",
-							Image: string(cluster.Spec.Images.Multiadmin),
+							Name:            "multiadmin",
+							Image:           string(cluster.Spec.Images.Multiadmin),
+							ImagePullPolicy: cluster.Spec.Images.ImagePullPolicy,
 							Command: []string{
 								"/multigres/bin/multiadmin",
 							},
@@ -366,8 +367,9 @@ func BuildMultiadminWebDeployment(
 					ImagePullSecrets: cluster.Spec.Images.ImagePullSecrets,
 					Containers: []corev1.Container{
 						{
-							Name:  "multiadmin-web",
-							Image: string(cluster.Spec.Images.MultiadminWeb),
+							Name:            "multiadmin-web",
+							Image:           string(cluster.Spec.Images.MultiadminWeb),
+							ImagePullPolicy: cluster.Spec.Images.ImagePullPolicy,
 							Env: []corev1.EnvVar{
 								{
 									Name:  "HOSTNAME",

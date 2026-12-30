@@ -148,6 +148,7 @@ func BuildForeignPoolerPod(
 			},
 		},
 		Spec: corev1.PodSpec{
+			ImagePullSecrets:              shard.Spec.Images.ImagePullSecrets,
 			SecurityContext:               buildPoolPodSecurityContext(poolSpec),
 			TerminationGracePeriodSeconds: ptr.To(defaultTerminationGracePeriod),
 			Containers: []corev1.Container{
@@ -275,9 +276,10 @@ func buildForeignPoolerContainer(
 	startup.FailureThreshold = foreignStartupFailureThreshold
 
 	return corev1.Container{
-		Name:  multipoolerContainerName,
-		Image: image,
-		Args:  args,
+		Name:            multipoolerContainerName,
+		Image:           image,
+		ImagePullPolicy: shard.Spec.Images.ImagePullPolicy,
+		Args:            args,
 		Ports: []corev1.ContainerPort{
 			{Name: "http", ContainerPort: DefaultMultipoolerHTTPPort, Protocol: corev1.ProtocolTCP},
 			{Name: "grpc", ContainerPort: DefaultMultipoolerGRPCPort, Protocol: corev1.ProtocolTCP},

@@ -95,6 +95,7 @@ func BuildLitePod(
 			Annotations: annotations,
 		},
 		Spec: corev1.PodSpec{
+			ImagePullSecrets:              shard.Spec.Images.ImagePullSecrets,
 			SecurityContext:               buildPoolPodSecurityContext(poolSpec),
 			TerminationGracePeriodSeconds: ptr.To(defaultTerminationGracePeriod),
 			// pgctld is the native sidecar so it outlives minigres on pod
