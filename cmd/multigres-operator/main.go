@@ -567,6 +567,12 @@ func main() {
 	}
 	defer poolerClients.Close()
 
+	multiadminClients := &multiadmin.GRPCFactory{
+		Reader:      mgr.GetAPIReader(),
+		DialContext: laptopDial,
+	}
+	defer multiadminClients.Close()
+
 	gate := features.NewGate(laptopNS)
 
 	if err = (&multigresclustercontroller.MultigresClusterReconciler{
@@ -576,6 +582,7 @@ func main() {
 		APIReader:                        mgr.GetAPIReader(),
 		Images:                           imagesConfig,
 		PoolerClientCache:                poolerClients,
+		MultiadminClientCache:            multiadminClients,
 		DefaultPostgresProxyTrustedCIDRs: defaultPostgresProxyTrustedCIDRs,
 		Gate:                             gate,
 		DialContext:                      laptopDial,
@@ -633,12 +640,6 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "Shard")
 		os.Exit(1)
 	}
-
-	multiadminClients := &multiadmin.GRPCFactory{
-		Reader:      mgr.GetAPIReader(),
-		DialContext: laptopDial,
-	}
-	defer multiadminClients.Close()
 
 	if err = (&backupcontroller.Reconciler{
 		Client:     mgr.GetClient(),

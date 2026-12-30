@@ -47,6 +47,12 @@ type PoolerClientCache interface {
 	ForgetCluster(types.NamespacedName)
 }
 
+// MultiadminClientCache releases a cluster's multiadmin client after cluster
+// deletion.
+type MultiadminClientCache interface {
+	Forget(types.NamespacedName)
+}
+
 // MultigresClusterReconciler reconciles a MultigresCluster object.
 type MultigresClusterReconciler struct {
 	client.Client
@@ -56,6 +62,8 @@ type MultigresClusterReconciler struct {
 	// deletion. It is optional so controller tests and embedders that do not
 	// construct pooler clients need no special setup.
 	PoolerClientCache PoolerClientCache
+	// Optional for the same reason.
+	MultiadminClientCache MultiadminClientCache
 
 	// APIReader is an uncached client that reads directly from the API server.
 	// The cached client only sees tenant-namespace Secrets carrying the
@@ -145,6 +153,9 @@ func (r *MultigresClusterReconciler) Reconcile(
 		if errors.IsNotFound(err) {
 			if r.PoolerClientCache != nil {
 				r.PoolerClientCache.ForgetCluster(req.NamespacedName)
+			}
+			if r.MultiadminClientCache != nil {
+				r.MultiadminClientCache.Forget(req.NamespacedName)
 			}
 			monitoring.ForgetCluster(req.Name, req.Namespace)
 			r.synced.Forget(req.NamespacedName)
@@ -616,6 +627,9 @@ func (r *MultigresClusterReconciler) handleDeletion(
 			Namespace: cluster.Namespace,
 			Name:      cluster.Name,
 		})
+	}
+	if r.MultiadminClientCache != nil {
+		r.MultiadminClientCache.Forget(client.ObjectKeyFromObject(cluster))
 	}
 
 	l.Info("Cluster cleanup complete")
