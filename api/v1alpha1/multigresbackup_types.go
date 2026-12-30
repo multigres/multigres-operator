@@ -103,7 +103,7 @@ type MultigresBackupSpec struct {
 	// Type of backup.
 	Type BackupKind `json:"type"`
 
-	// ForcePrimary allows the backup to run on the primary.
+	// ForcePrimary forces the backup to run on the primary instead of a replica.
 	// +optional
 	ForcePrimary bool `json:"forcePrimary,omitempty"`
 

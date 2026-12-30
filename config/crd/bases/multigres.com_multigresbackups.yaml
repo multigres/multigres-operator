@@ -88,7 +88,8 @@ spec:
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               forcePrimary:
-                description: ForcePrimary allows the backup to run on the primary.
+                description: ForcePrimary forces the backup to run on the primary
+                  instead of a replica.
                 type: boolean
               scheduledTime:
                 description: |-
