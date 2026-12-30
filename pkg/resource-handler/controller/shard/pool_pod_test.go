@@ -584,7 +584,7 @@ func TestBuildPoolPod_FSGroupDoesNotOverrideContainerRuntimeIdentity(t *testing.
 		)
 	})
 
-	t.Run("multipooler inherits explicit postgres UID when unset", func(t *testing.T) {
+	t.Run("multipooler inherits explicit postgres UID and GID when unset", func(t *testing.T) {
 		shard := newTestShard()
 		shard.Spec.Images.Postgres = "example/pgctld:named-user"
 		pool := newTestPoolSpec()
@@ -608,7 +608,7 @@ func TestBuildPoolPod_FSGroupDoesNotOverrideContainerRuntimeIdentity(t *testing.
 			t,
 			pod.Spec.Containers[0],
 			ptr.To(int64(1000)),
-			ptr.To(DefaultMultipoolerGID),
+			ptr.To(int64(1001)),
 		)
 	})
 
