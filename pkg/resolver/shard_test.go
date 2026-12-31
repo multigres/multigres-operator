@@ -497,6 +497,50 @@ func TestMergePoolSpec_RuntimeIdentity(t *testing.T) {
 	assertPoolIdentity("multipooler after source mutation", got.Multipooler, 1000, 2002)
 }
 
+func TestMergePoolSpec_StorageVolumeAttributesClass(t *testing.T) {
+	tests := map[string]struct {
+		base     string
+		override string
+		want     string
+	}{
+		"override applies over the base": {
+			base:     "io-tier-a",
+			override: "io-tier-b",
+			want:     "io-tier-b",
+		},
+		"override applies when base is empty": {base: "", override: "io-tier-b", want: "io-tier-b"},
+		"empty override keeps the base":       {base: "io-tier-a", override: "", want: "io-tier-a"},
+		"both empty stays empty":              {base: "", override: "", want: ""},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			base := multigresv1alpha1.PoolSpec{
+				Storage: multigresv1alpha1.StorageSpec{
+					Size:                  "10Gi",
+					VolumeAttributesClass: tc.base,
+				},
+			}
+			override := multigresv1alpha1.PoolSpec{
+				Storage: multigresv1alpha1.StorageSpec{VolumeAttributesClass: tc.override},
+			}
+
+			got := mergePoolSpec(base, override)
+
+			if got.Storage.VolumeAttributesClass != tc.want {
+				t.Errorf(
+					"volumeAttributesClass = %q, want %q",
+					got.Storage.VolumeAttributesClass,
+					tc.want,
+				)
+			}
+			if got.Storage.Size != "10Gi" {
+				t.Errorf("size = %q, want %q (unrelated storage fields must survive)",
+					got.Storage.Size, "10Gi")
+			}
+		})
+	}
+}
+
 func TestMergeShardConfig_RuntimeIdentityPartialOverride(t *testing.T) {
 	t.Parallel()
 

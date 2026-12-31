@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -1449,7 +1450,72 @@ func (r *ShardReconciler) reconcilePoolDataPVC(
 	); err != nil {
 		return err
 	}
-	return r.expandPVCIfNeeded(ctx, shard, pvc, poolSpec)
+	if err := r.expandPVCIfNeeded(ctx, shard, pvc, poolSpec); err != nil {
+		return err
+	}
+	return r.modifyPVCVolumeAttributesClassIfNeeded(ctx, shard, pvc, poolSpec)
+}
+
+// modifyPVCVolumeAttributesClassIfNeeded patches an existing PVC's
+// VolumeAttributesClassName to the spec value when the spec sets one and it
+// differs. An empty spec value means no opinion and never clears the field,
+// which the API server forbids once set. Unlike expansion, this does not depend
+// on the StorageClass or on the PVC being bound.
+func (r *ShardReconciler) modifyPVCVolumeAttributesClassIfNeeded(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+	pvc *corev1.PersistentVolumeClaim,
+	poolSpec multigresv1alpha1.PoolSpec,
+) error {
+	desired := poolSpec.Storage.VolumeAttributesClass
+	if desired == "" {
+		return nil
+	}
+	current := ptr.Deref(pvc.Spec.VolumeAttributesClassName, "")
+	if desired == current {
+		return nil
+	}
+
+	// Based on the object as it is now, so the expansion patched just before is
+	// not sent again.
+	patch := client.MergeFrom(pvc.DeepCopy())
+	pvc.Spec.VolumeAttributesClassName = ptr.To(desired)
+	logger := log.FromContext(ctx)
+	if err := r.Patch(ctx, pvc, patch); err != nil {
+		r.Recorder.Eventf(shard, "Warning", "ModifyPVCFailed",
+			"Failed to set PVC %s VolumeAttributesClass from %q to %q: %v",
+			pvc.Name, current, desired, err)
+		// A request the server rejects on shape would fail on every attempt, and
+		// must not keep the pods behind it from being reconciled.
+		if errors.IsInvalid(err) || errors.IsBadRequest(err) {
+			logger.Error(err, "API server rejected the PVC VolumeAttributesClass",
+				"pvc", pvc.Name, "to", desired)
+			return nil
+		}
+		return fmt.Errorf("failed to set PVC %s VolumeAttributesClass from %q to %q: %w",
+			pvc.Name, current, desired, err)
+	}
+
+	// The patch response replaces pvc. Servers without the feature drop the
+	// field silently. The patch is still re-sent on later passes, so it takes
+	// effect after an upgrade, but it is neither logged again nor reported as done.
+	if ptr.Deref(pvc.Spec.VolumeAttributesClassName, "") != desired {
+		_, warned := r.droppedVolumeAttributesClassWarned.LoadOrStore(pvc.UID, struct{}{})
+		if !warned {
+			logger.Info("API server ignored volumeAttributesClassName; it requires "+
+				"Kubernetes 1.34+, or the VolumeAttributesClass feature gate and the "+
+				"storage.k8s.io beta API on 1.31-1.33",
+				"pvc", pvc.Name, "wanted", desired)
+		}
+		return nil
+	}
+
+	logger.Info("Modified PVC VolumeAttributesClass",
+		"pvc", pvc.Name, "from", current, "to", desired)
+	r.Recorder.Eventf(shard, "Normal", "PVCModified",
+		"Set PVC %s VolumeAttributesClass from %q to %q", pvc.Name, current, desired)
+
+	return nil
 }
 
 // expandPVCIfNeeded patches an existing PVC's storage request when the desired

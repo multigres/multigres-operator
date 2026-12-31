@@ -116,6 +116,23 @@ func TestLiteExistingPVCExpandsInPlace(t *testing.T) {
 	}
 }
 
+func TestLiteCreatedPVCCarriesVolumeAttributesClass(t *testing.T) {
+	shard, pool := newTestLiteShard(), newTestPoolSpec()
+	scheme := reloadTestScheme(t)
+	pool.Storage.VolumeAttributesClass = "io-tier-a"
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &ShardReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+
+	_, err := r.ensureLiteDataPVC(t.Context(), shard, "main", "z1", pool)
+	require.NoError(t, err)
+
+	want, err := BuildPoolDataPVC(shard, "main", "z1", pool, 0, false, scheme)
+	require.NoError(t, err)
+	got := &corev1.PersistentVolumeClaim{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(want), got))
+	require.Equal(t, "io-tier-a", ptr.Deref(got.Spec.VolumeAttributesClassName, "<nil>"))
+}
+
 func TestLiteFilesystemResizeReplacesReadyPod(t *testing.T) {
 	for _, tt := range []struct {
 		name        string

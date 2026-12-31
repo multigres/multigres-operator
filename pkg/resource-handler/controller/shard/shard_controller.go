@@ -109,6 +109,10 @@ type ShardReconciler struct {
 	postureStrikesMu sync.Mutex
 	postureStrikes   map[string]int
 
+	// droppedVolumeAttributesClassWarned holds the UIDs of PVCs whose
+	// volumeAttributesClassName the API server ignored, so that is logged once.
+	droppedVolumeAttributesClassWarned sync.Map
+
 	// notConvergedMu and notConvergedSince record, per shard, the time it was
 	// first observed not converged: unsettled (posture debounce past
 	// threshold, i.e. an accepted mismatch or Incomplete observation), or some

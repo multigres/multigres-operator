@@ -345,6 +345,21 @@ func TestStorageSpecIgnoredCondition(t *testing.T) {
 	require.Empty(t, drainEvents(recorder))
 }
 
+func TestStorageSpecIgnoredCondition_VolumeAttributesClassIsApplied(t *testing.T) {
+	shard, backup, data := storageTestShard(t)
+	data.Spec.VolumeAttributesClassName = ptr.To("io-tier-a")
+	r, recorder := storageTestReconciler(t, shard, backup, data)
+
+	pool := shard.Spec.Pools["main"]
+	pool.Storage.VolumeAttributesClass = "io-tier-b"
+	shard.Spec.Pools["main"] = pool
+
+	cond := storageSpecIgnored(t, r, shard)
+	require.Equal(t, metav1.ConditionFalse, cond.Status, "message: %q", cond.Message)
+	require.Equal(t, storageSpecAppliedReason, cond.Reason)
+	require.Empty(t, drainEvents(recorder))
+}
+
 func TestStorageSpecIgnoredCondition_SkipsPVCsOutOfService(t *testing.T) {
 	shard, backup, data := storageTestShard(t)
 

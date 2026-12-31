@@ -304,6 +304,9 @@ func mergePoolSpec(
 	if override.Storage.Class != "" {
 		out.Storage.Class = override.Storage.Class
 	}
+	if override.Storage.VolumeAttributesClass != "" {
+		out.Storage.VolumeAttributesClass = override.Storage.VolumeAttributesClass
+	}
 	if len(override.Storage.AccessModes) > 0 {
 		out.Storage.AccessModes = override.Storage.AccessModes
 	}

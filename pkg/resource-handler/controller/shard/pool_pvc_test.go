@@ -105,6 +105,36 @@ func TestBuildPoolDataPVC_CustomStorage(t *testing.T) {
 	}
 }
 
+func TestBuildPoolDataPVC_VolumeAttributesClass(t *testing.T) {
+	tests := map[string]struct {
+		class string
+		want  *string
+	}{
+		"set from the pool storage":         {class: "io-tier-a", want: ptr.To("io-tier-a")},
+		"nil when the pool leaves it empty": {class: "", want: nil},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pool := multigresv1alpha1.PoolSpec{
+				Storage: multigresv1alpha1.StorageSpec{VolumeAttributesClass: tc.class},
+			}
+
+			pvc, err := BuildPoolDataPVC(newTestShard(), "main", "z1", pool, 0, false, testScheme())
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if !ptr.Equal(pvc.Spec.VolumeAttributesClassName, tc.want) {
+				t.Errorf(
+					"volumeAttributesClassName = %v, want %v",
+					ptr.Deref(pvc.Spec.VolumeAttributesClassName, "<nil>"),
+					ptr.Deref(tc.want, "<nil>"),
+				)
+			}
+		})
+	}
+}
+
 func TestBuildPoolDataPVC_NameConsistency(t *testing.T) {
 	shard := newTestShard()
 	pool := newTestPoolSpec()
