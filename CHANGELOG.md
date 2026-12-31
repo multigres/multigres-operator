@@ -25,6 +25,7 @@ All notable changes to the Multigres Operator are documented in this file.
 ### Bug Fixes
 
 - **Poolers dial other poolers over internal TLS.** With internal TLS enabled, multipooler pods now get the `--multipooler-grpc-*` client flags that multiorch already had, using the pod's mounted multipooler certificate. Without them, a pooler dialed other poolers in plaintext, which a pooler serving TLS refuses: every primary but the catalog primary reads its admission fences from the catalog primary, and a pooler of a non-default tablegroup asks the default primary how its tablegroup is served when it starts (multigres commit `4e217db5` and later). The new arguments change the pool pods' spec, so pooler pods of clusters with internal TLS are rolled once on upgrade.
+- **A `default` ShardTemplate no longer comes with an extra pool.** A new cluster that relied on the `default` ShardTemplate in its namespace could also get the built-in `default` pool, because the webhook looked for the template in the operator's namespace first. It now gets only the template's pools. Clusters that already have the extra pool keep it after the upgrade. If you run `kubectl replace` on one, keep the pool in the manifest: leaving it out can now remove the pool from the spec while its pods and volumes stay behind, unmanaged.
 
 ### Breaking
 

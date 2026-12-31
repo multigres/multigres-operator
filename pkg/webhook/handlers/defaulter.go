@@ -54,20 +54,21 @@ func (d *MultigresClusterDefaulter) Default(ctx context.Context, obj runtime.Obj
 		return err
 	}
 
-	// 1. Static Defaulting (Pull Policy, System Catalog)
-	// Component images are resolved at reconcile time from operator
-	// configuration and never persisted into the spec.
-	if _, err := d.Resolver.PopulateClusterDefaults(ctx, cluster); err != nil {
-		return fmt.Errorf("failed to populate cluster defaults: %w", err)
-	}
-
-	// 2. Create a "Request Scoped" Resolver
-	// We copy the resolver and point it to the Object's Namespace.
+	// 1. Create a "Request Scoped" Resolver
+	// We copy the resolver and point it to the Object's Namespace, where
+	// every template lookup below must happen.
 	scopedResolver := *d.Resolver
 	scopedResolver.Namespace = cluster.Namespace
 	scopedResolver.CoreTemplateCache = make(map[string]*multigresv1alpha1.CoreTemplate)
 	scopedResolver.CellTemplateCache = make(map[string]*multigresv1alpha1.CellTemplate)
 	scopedResolver.ShardTemplateCache = make(map[string]*multigresv1alpha1.ShardTemplate)
+
+	// 2. Static Defaulting (Pull Policy, System Catalog)
+	// Component images are resolved at reconcile time from operator
+	// configuration and never persisted into the spec.
+	if _, err := scopedResolver.PopulateClusterDefaults(ctx, cluster); err != nil {
+		return fmt.Errorf("failed to populate cluster defaults: %w", err)
+	}
 
 	// 2.5 Promote Implicit Defaults to Explicit
 	// If the user hasn't specified a template, but a "default" one exists,
