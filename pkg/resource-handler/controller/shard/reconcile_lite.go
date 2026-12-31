@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	"github.com/multigres/multigres-operator/pkg/data-handler/backuphealth"
 	"github.com/multigres/multigres-operator/pkg/data-handler/topo"
 	"github.com/multigres/multigres-operator/pkg/monitoring"
 	"github.com/multigres/multigres-operator/pkg/util/metadata"
@@ -36,6 +37,10 @@ const (
 	// Retained PVCs have no owner reference, so their CSI status changes do
 	// not enqueue the shard. Poll until the requested expansion completes.
 	liteStorageRequeue = 10 * time.Second
+
+	// liteBackupRequeue is how often a Lite shard is reconciled until its
+	// first backup is reported. A finished backup produces no Kubernetes event.
+	liteBackupRequeue = time.Minute
 )
 
 // reconcileLite reconciles a Lite shard after the prelude every shard runs. A
@@ -155,7 +160,45 @@ func (r *ShardReconciler) reconcileLite(
 	if !meta.IsStatusConditionTrue(shard.Status.Conditions, multigresv1alpha1.ConditionPrimary) {
 		return ctrl.Result{RequeueAfter: litePrimaryRequeue}, nil
 	}
+
+	if err := r.reconcileLiteBackupHealth(ctx, shard, poolName, cellName); err != nil {
+		monitoring.RecordSpanError(span, err)
+		return ctrl.Result{}, err
+	}
+	if shard.Spec.Backup != nil && shard.Status.LastBackupTime == nil &&
+		(pvcWait == 0 || pvcWait > liteBackupRequeue) {
+		return ctrl.Result{RequeueAfter: liteBackupRequeue}, nil
+	}
 	return ctrl.Result{RequeueAfter: pvcWait}, nil
+}
+
+// reconcileLiteBackupHealth publishes the shard's last backup, as the
+// data-plane phase does for other shards. A Lite shard skips that phase, and
+// its only pooler is asked directly instead of being looked up in the topology.
+func (r *ShardReconciler) reconcileLiteBackupHealth(
+	ctx context.Context,
+	shard *multigresv1alpha1.Shard,
+	poolName, cellName string,
+) error {
+	if shard.Spec.Backup == nil || r.PoolerClients == nil {
+		return nil
+	}
+	pod := &corev1.Pod{}
+	if err := r.Get(ctx, client.ObjectKey{
+		Namespace: shard.Namespace,
+		Name:      BuildPoolPodName(shard, poolName, cellName, 0),
+	}, pod); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	rpc, err := r.PoolerClients.ClientFor(ctx, shard)
+	if err != nil || rpc == nil || pod.Status.PodIP == "" {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, liteTopoTimeout)
+	defer cancel()
+	result, evalErr := backuphealth.EvaluatePooler(ctx, rpc, shard, litePooler(cellName, pod))
+	return r.publishBackupHealth(ctx, shard, result, evalErr)
 }
 
 // reconcileLitePVCMetadata removes the GC marker from the data PVC before

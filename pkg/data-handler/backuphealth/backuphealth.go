@@ -11,6 +11,7 @@ import (
 
 	"github.com/multigres/multigres/go/common/rpcclient"
 	"github.com/multigres/multigres/go/common/topoclient"
+	clustermetadatapb "github.com/multigres/multigres/go/pb/clustermetadata"
 	multipoolermanagerdatapb "github.com/multigres/multigres/go/pb/multipoolermanagerdata"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -64,6 +65,16 @@ func Evaluate(
 		return nil, nil
 	}
 
+	return EvaluatePooler(ctx, rpcClient, shard, primary)
+}
+
+// EvaluatePooler queries the given primary pooler for backup metadata.
+func EvaluatePooler(
+	ctx context.Context,
+	rpcClient rpcclient.MultipoolerClient,
+	shard *multigresv1alpha1.Shard,
+	primary *clustermetadatapb.Multipooler,
+) (*Result, error) {
 	resp, err := rpcClient.GetBackups(ctx, primary,
 		&multipoolermanagerdatapb.GetBackupsRequest{Limit: backupQueryLimit})
 	if err != nil {

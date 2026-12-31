@@ -176,8 +176,7 @@ func (r *ShardReconciler) litePrimaryCondition(
 	return cond
 }
 
-// liteStatus calls the Status RPC on the Lite pod's gRPC port. The pooler's
-// topology ID is built the way the pod registers it: its cell and service ID.
+// liteStatus calls the Status RPC on the Lite pod's gRPC port.
 func liteStatus(
 	ctx context.Context,
 	rpc rpcclient.MultipoolerClient,
@@ -186,7 +185,13 @@ func liteStatus(
 ) (*multipoolermanagerdatapb.StatusResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, litePrimaryTimeout)
 	defer cancel()
-	return rpc.Status(ctx, &clustermetadatapb.Multipooler{
+	return rpc.Status(ctx, litePooler(cellName, pod), &multipoolermanagerdatapb.StatusRequest{})
+}
+
+// litePooler addresses the Lite pod's pooler for an RPC. The pooler's topology
+// ID is built the way the pod registers it: its cell and service ID.
+func litePooler(cellName string, pod *corev1.Pod) *clustermetadatapb.Multipooler {
+	return &clustermetadatapb.Multipooler{
 		Id: &clustermetadatapb.ID{
 			Component: clustermetadatapb.ID_MULTIPOOLER,
 			Cell:      cellName,
@@ -194,7 +199,7 @@ func liteStatus(
 		},
 		Hostname: pod.Status.PodIP,
 		PortMap:  map[string]int32{"grpc": DefaultMultipoolerGRPCPort},
-	}, &multipoolermanagerdatapb.StatusRequest{})
+	}
 }
 
 // liteUpToDateCondition compares the Lite pod's spec-hash annotation with the
