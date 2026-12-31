@@ -91,6 +91,12 @@ type TableGroupSpec struct {
 	// +optional
 	LogLevels ComponentLogLevels `json:"logLevels,omitempty"`
 
+	// ReservedInactivityTimeout is multipooler's
+	// --connpool-user-reserved-inactivity-timeout.
+	// Inherited from MultigresCluster.Spec.ReservedInactivityTimeout.
+	// +optional
+	ReservedInactivityTimeout *metav1.Duration `json:"reservedInactivityTimeout,omitempty"`
+
 	// Backup is the backup configuration inherited from MultigresCluster -> Database -> TableGroup.
 	// +optional
 	Backup *BackupConfig `json:"backup,omitempty"`

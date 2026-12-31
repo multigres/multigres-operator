@@ -1132,6 +1132,11 @@ func (in *MultigresClusterSpec) DeepCopyInto(out *MultigresClusterSpec) {
 		**out = **in
 	}
 	out.LogLevels = in.LogLevels
+	if in.ReservedInactivityTimeout != nil {
+		in, out := &in.ReservedInactivityTimeout, &out.ReservedInactivityTimeout
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	out.TemplateDefaults = in.TemplateDefaults
 	if in.GlobalTopoServer != nil {
 		in, out := &in.GlobalTopoServer, &out.GlobalTopoServer
@@ -1916,6 +1921,11 @@ func (in *ShardSpec) DeepCopyInto(out *ShardSpec) {
 		(*in).DeepCopyInto(*out)
 	}
 	out.LogLevels = in.LogLevels
+	if in.ReservedInactivityTimeout != nil {
+		in, out := &in.ReservedInactivityTimeout, &out.ReservedInactivityTimeout
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	if in.Backup != nil {
 		in, out := &in.Backup, &out.Backup
 		*out = new(BackupConfig)
@@ -2308,6 +2318,11 @@ func (in *TableGroupSpec) DeepCopyInto(out *TableGroupSpec) {
 		(*in).DeepCopyInto(*out)
 	}
 	out.LogLevels = in.LogLevels
+	if in.ReservedInactivityTimeout != nil {
+		in, out := &in.ReservedInactivityTimeout, &out.ReservedInactivityTimeout
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	if in.Backup != nil {
 		in, out := &in.Backup, &out.Backup
 		*out = new(BackupConfig)
