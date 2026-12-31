@@ -51,6 +51,8 @@ import (
 	ctrlwebhook "sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	multigresv1alpha1 "github.com/multigres/multigres-operator/api/v1alpha1"
+	backupcontroller "github.com/multigres/multigres-operator/pkg/backup-handler/controller/multigresbackup"
+	"github.com/multigres/multigres-operator/pkg/backup-handler/multiadmin"
 	"github.com/multigres/multigres-operator/pkg/cacheopts"
 	multigresclustercontroller "github.com/multigres/multigres-operator/pkg/cluster-handler/controller/multigrescluster"
 	tablegroupcontroller "github.com/multigres/multigres-operator/pkg/cluster-handler/controller/tablegroup"
@@ -565,6 +567,12 @@ func main() {
 	}
 	defer poolerClients.Close()
 
+	multiadminClients := &multiadmin.GRPCFactory{
+		Reader:      mgr.GetAPIReader(),
+		DialContext: laptopDial,
+	}
+	defer multiadminClients.Close()
+
 	gate := features.NewGate(laptopNS)
 
 	if err = (&multigresclustercontroller.MultigresClusterReconciler{
@@ -574,6 +582,7 @@ func main() {
 		APIReader:                        mgr.GetAPIReader(),
 		Images:                           imagesConfig,
 		PoolerClientCache:                poolerClients,
+		MultiadminClientCache:            multiadminClients,
 		DefaultPostgresProxyTrustedCIDRs: defaultPostgresProxyTrustedCIDRs,
 		Gate:                             gate,
 		DialContext:                      laptopDial,
@@ -629,6 +638,18 @@ func main() {
 		DialContext:              laptopDial,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Shard")
+		os.Exit(1)
+	}
+
+	if err = (&backupcontroller.Reconciler{
+		Client:     mgr.GetClient(),
+		APIReader:  mgr.GetAPIReader(),
+		Scheme:     mgr.GetScheme(),
+		Recorder:   mgr.GetEventRecorderFor("multigresbackup-controller"),
+		Multiadmin: multiadminClients,
+		Gate:       gate,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "MultigresBackup")
 		os.Exit(1)
 	}
 
