@@ -25,7 +25,11 @@ func TestValidate_Accepts(t *testing.T) {
 			"wal_log_hints": "true",
 			"hot_standby":   "0",
 		},
-		"known real":                     {"random_page_cost": "1.1"},
+		"known real": {"random_page_cost": "1.1"},
+		"known real, time unit": {
+			"autovacuum_vacuum_cost_delay": "2ms",
+			"Vacuum_Cost_Delay":            "0.5 ms",
+		},
 		"known enum (value not checked)": {"log_statement": "ddl"},
 		"known string":                   {"log_line_prefix": "%m [%p] "},
 		"case-insensitive name":          {"Max_Connections": "200"},
@@ -63,6 +67,14 @@ func TestValidate_Rejects(t *testing.T) {
 		"non-numeric for real": {
 			cfg:      map[string]string{"random_page_cost": "cheap"},
 			wantSubs: []string{"random_page_cost", "real"},
+		},
+		"unit on a real that takes none": {
+			cfg:      map[string]string{"random_page_cost": "2ms"},
+			wantSubs: []string{"random_page_cost", "real"},
+		},
+		"non-numeric for real with a unit": {
+			cfg:      map[string]string{"vacuum_cost_delay": "fast"},
+			wantSubs: []string{"vacuum_cost_delay", "real"},
 		},
 		"two decimal points for integer": {
 			cfg:      map[string]string{"max_connections": "1.5.2"},

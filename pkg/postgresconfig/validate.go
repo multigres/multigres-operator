@@ -70,6 +70,13 @@ var managedGUCs = map[string]string{
 	"wal_level":               "managed by the operator; multigres requires wal_level=logical",
 }
 
+// realsWithTimeUnit are the real parameters PostgreSQL declares with a unit
+// (GUC_UNIT_MS in guc_tables.c), so they take "2ms" as well as "2".
+var realsWithTimeUnit = map[string]bool{
+	"vacuum_cost_delay":            true,
+	"autovacuum_vacuum_cost_delay": true,
+}
+
 // parseCatalog parses the embedded catalog. Each non-empty line is
 // name<TAB>type<TAB>context; the context column is optional so an older
 // name+type-only catalog still parses (context "" then defaults to restart in
@@ -142,7 +149,9 @@ func validateGUC(name, value string) error {
 	if !ok {
 		return fmt.Errorf("unknown parameter %q", name)
 	}
-	if !valueMatchesType(value, entry.typ) {
+	// The integer syntax is a number with an optional unit, which fits these too.
+	withUnit := realsWithTimeUnit[lower] && isIntegerWithOptionalUnit(value)
+	if !withUnit && !valueMatchesType(value, entry.typ) {
 		return fmt.Errorf("parameter %q expects a %s value, got %q", name, entry.typ, value)
 	}
 	return nil
